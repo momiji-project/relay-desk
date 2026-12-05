@@ -380,9 +380,9 @@ export function createOperations({
       json(res,201,{account:accountSummary(account,operator.id)});
       return true;
     }
-    const attachmentMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/conversations\/([\w-]{1,64})\/(uploads|attachments\/([0-9a-f-]{36}))$/);
+    const attachmentMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/conversations\/([\w-]{1,64})\/(uploads|attachments\/([0-9a-f-]{36})(?:\/(preview))?)$/);
     if(attachmentMatch) {
-      const [,account,room,action,file]=attachmentMatch;
+      const [,account,room,action,file,previewAction]=attachmentMatch;
       const targetRoom=conversation(account,room,operator.id,requireThat);
       requireThat(conversationAttachments,503,'この環境では添付を利用できません。');
       if(action==='uploads'&&method==='POST') {
@@ -393,9 +393,16 @@ export function createOperations({
           stillAuthorized:()=>conversationStillAuthorized(req,operator.id,account,room,true)});
         return true;
       }
-      if(action.startsWith('attachments/')&&(method==='GET'||method==='HEAD')) {
+      if(action.startsWith('attachments/')&&!previewAction&&(method==='GET'||method==='HEAD')) {
         if(method==='GET') throttle('operator-attachment-read:'+operator.id,240);
         await conversationAttachments.serve(room,file,{...context,
+          stillAuthorized:()=>conversationStillAuthorized(req,operator.id,account,room)});
+        return true;
+      }
+      if(previewAction==='preview'&&(method==='GET'||method==='PUT')) {
+        requireThat(typeof conversationAttachments.preview==='function',503,'プレビューは準備中です。');
+        throttle('operator-attachment-preview-'+method.toLowerCase()+':'+operator.id,method==='GET'?360:120);
+        await conversationAttachments.preview(room,file,{...context,user:{id:targetRoom.shadow_uid},
           stillAuthorized:()=>conversationStillAuthorized(req,operator.id,account,room)});
         return true;
       }
@@ -584,7 +591,7 @@ export function createOperations({
           'メッセージが見つかりません。');
       }
       const rows=rowsFor(target,targetRoom.shadow_uid,around);
-      conversationAttachments?.decorateRows(target,rows);
+      conversationAttachments?.decorateRows(target,rows,targetRoom.shadow_uid);
       const readView=businessReads.operatorConversation(account,target,rows);
       json(res,200,{...readView,mode:businessAccountMode(store,account),
         attachmentsEnabled:!!conversationAttachments?.attachmentsEnabled,
@@ -624,7 +631,7 @@ export function createOperations({
       requireThat(saved,404,'送信したメッセージを確認できませんでした。');
       const message={id:sent.id,body:saved.body,...(saved.stickerId?{stickerId:saved.stickerId}:{}),at:saved.at,name:member.name,
         official:true,quote:readPrivateQuote(store,sent.id)};
-      conversationAttachments?.decorateRows(target,[message]);
+      conversationAttachments?.decorateRows(target,[message],targetRoom.shadow_uid);
       json(res,sent.created===false?200:201,{message});
       return true;
     }

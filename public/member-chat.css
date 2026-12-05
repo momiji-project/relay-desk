@@ -441,6 +441,16 @@
   margin-top:9px;
 }
 
+#desk.member-chat .message-bubble .attachment-media {
+  max-width:100%;
+  border-color:var(--member-border);
+  box-shadow:none;
+}
+
+#desk.member-chat .message-bubble .attachment-preview-visual {
+  max-height:min(52vh,380px);
+}
+
 #desk.member-chat .message-bubble .message-attachment,
 #desk.member-chat .message-bubble .message-video {
   max-width:100%;

@@ -3,6 +3,7 @@ import { businessProfileEditor } from './business-profile.js';
 import { findReaction, findSticker } from './stickers.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, attachmentFormatMessage, canonicalAttachmentType } from './attachment-formats.js';
+import { attachmentMediaCard, generateAttachmentPreview, storeAttachmentPreview } from './attachment-preview.js';
 
 const demo=location.pathname.startsWith('/demo/');
 const apiRoot=demo?'/demo/api/manage':'/api/manage';
@@ -633,26 +634,27 @@ async function openThread(thread,kind='thread',initialQuote=null){
   async function uploadFile(file){
     const type=canonicalAttachmentType(file.name,file.type);
     if(!type)throw new Error(attachmentFormatMessage);
+    const previewPromise=generateAttachmentPreview(file,type);
     const response=await fetch(apiRoot+path+'/uploads',{
       method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':type,'X-File-Name':encodeURIComponent(file.name)},body:file
     });
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(data.error||'ファイルをアップロードできませんでした。');
+    const preview=await previewPromise;
+    if(preview&&await storeAttachmentPreview(attachmentUrl(data.id),preview))data.preview=true;
     return data;
   }
   function attachmentCards(items=[]){
     const host=el('div',{class:'business-message-attachments'});
     for(const item of items){
       const source=attachmentUrl(item.id);
-      if(item.type?.startsWith('video/')){
-        host.append(el('figure',{class:'business-message-video'},el('video',{src:source,controls:true,preload:'none','aria-label':item.name||'添付動画'}),
-          tx('figcaption',item.name||'添付動画')));
+      const image=item.type?.startsWith('image/');
+      if(item.type?.startsWith('video/')||image){
+        host.append(attachmentMediaCard(item,source,{variant:'business',meta:formatBytes(item.size)}));
         continue;
       }
-      const image=item.type?.startsWith('image/');
       const link=el('a',{class:'business-message-attachment '+(image?'photo':'document'),href:source,target:'_blank',rel:'noopener noreferrer'});
-      if(image)link.append(el('img',{src:source,alt:item.name||'添付画像',loading:'lazy'}));
-      else link.append(tx('span','FILE',{class:'business-file-icon','aria-hidden':'true'}),el('span',{},tx('b',item.name||'添付ファイル'),tx('small',formatBytes(item.size))));
+      link.append(tx('span','FILE',{class:'business-file-icon','aria-hidden':'true'}),el('span',{},tx('b',item.name||'添付ファイル'),tx('small',formatBytes(item.size))));
       host.append(link);
     }
     return host;

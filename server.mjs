@@ -18,6 +18,8 @@ const files = new Map([
   ['/member-chat.css',['member-chat.css','text/css']],
   ['/avatars.js',['avatars.js','text/javascript']],
   ['/attachment-formats.js',['attachment-formats.js','text/javascript']],
+  ['/attachment-preview.js',['attachment-preview.js','text/javascript']],
+  ['/attachment-preview.css',['attachment-preview.css','text/css']],
   ['/stickers.js',['stickers.js','text/javascript']],
   ['/sticker-ui.js',['sticker-ui.js','text/javascript']],
   ['/sticker.css',['sticker.css','text/css']],
@@ -134,7 +136,7 @@ export function createApp({dbFile,baseUrl,demo=false,media,extensions=[],sendMai
       res.writeHead(200,{
         'Content-Type':mime+(mime.startsWith('image/')?'':'; charset=utf-8'), 'Cache-Control':'no-store',
         'X-Content-Type-Options':'nosniff', 'Referrer-Policy':'no-referrer',
-        'Content-Security-Policy':"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:"
+        'Content-Security-Policy':"default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data: blob:; media-src 'self' blob:"
       }).end(req.method==='HEAD' ? undefined : body);
       return;
     }

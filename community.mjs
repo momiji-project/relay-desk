@@ -2,9 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { createBusinessReads } from './business-reads.mjs';
 import { canonicalAttachmentType, attachmentFormatMessage } from './public/attachment-formats.js';
 import { validAttachmentBody } from './attachment-documents.mjs';
+import {
+  attachmentPreviewLifetime, attachmentPreviewMaxBytes, inspectAttachmentPreview
+} from './attachment-preview.mjs';
 
 const minute = 60_000;
 const maxUpload = 20_000_000;
+const maxStoredPreviews = 4096;
 const ids = /^[\w-]{1,64}$/;
 const fileIds = /^[0-9a-f-]{36}$/;
 
@@ -25,6 +29,12 @@ const schema = [
   )`,
   'CREATE INDEX IF NOT EXISTS community_attachments_room_mid ON community_attachments(room,mid)',
   'CREATE INDEX IF NOT EXISTS community_attachments_purge ON community_attachments(purge_after)',
+  `CREATE TABLE IF NOT EXISTS community_attachment_previews (
+    attachment TEXT PRIMARY KEY REFERENCES community_attachments(id) ON DELETE CASCADE,
+    jpeg BLOB NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, expires INTEGER NOT NULL,
+    CHECK(length(jpeg)<=8192)
+  )`,
+  'CREATE INDEX IF NOT EXISTS community_attachment_previews_expiry ON community_attachment_previews(expires)',
   `CREATE TABLE IF NOT EXISTS community_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL REFERENCES rooms(id),
     mid INTEGER NOT NULL REFERENCES messages(id), url TEXT NOT NULL, UNIQUE(mid,url)
@@ -99,6 +109,7 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
   const businessReads=createBusinessReads({store});
   const allowedBytes = media ? Math.min(media.maxBytes || maxUpload,maxUpload) : 0;
   let activeUploads = 0;
+  let activePreviewWrites = 0;
   const publisherHosts = new Set(['codoc.jp','www.codoc.jp', ...articleHosts.toLowerCase().split(',').map(host=>host.trim()).filter(Boolean)]);
   const version = 'community-links-v1';
   if (!store.get('SELECT 1 FROM metadata WHERE key=?',version)) {
@@ -111,6 +122,7 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
   }
 
   async function sweep() {
+    store.run('DELETE FROM community_attachment_previews WHERE expires<=?',now());
     if (!media) return;
     const expired = store.all(`SELECT id FROM community_attachments WHERE purge_after IS NOT NULL
       AND purge_after <= ? ORDER BY purge_after LIMIT 10`,now());
@@ -130,16 +142,18 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     try { return await uploadOne(room,context); }
     finally { activeUploads--; }
   }
-  async function uploadBody(req,requireThat) {
+  async function uploadBody(req,requireThat,{maxBytes=allowedBytes,
+    tooLarge='添付ファイルの上限を超えています。',readTimeout=uploadReadTimeoutMs,
+    readIdle=uploadReadIdleMs}={}) {
     let size = 0;
     const chunks = [];
     if (!req.iterator && typeof req.body?.getReader==='function') {
       const reader=req.body.getReader();
-      const deadline=Date.now()+uploadReadTimeoutMs;
+      const deadline=Date.now()+readTimeout;
       let finished=false;
       try {
         while(true) {
-          const wait=Math.min(uploadReadIdleMs,deadline-Date.now());
+          const wait=Math.min(readIdle,deadline-Date.now());
           requireThat(wait>0,408,'添付の送信に時間がかかっています。もう一度お試しください。');
           const timedOut={};
           let timer;
@@ -159,7 +173,7 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
           }
           const part=next.value;
           size+=part.byteLength;
-          requireThat(size<=allowedBytes,413,'添付ファイルの上限を超えています。');
+          requireThat(size<=maxBytes,413,tooLarge);
           chunks.push(Buffer.from(part.buffer,part.byteOffset,part.byteLength));
         }
       } finally {
@@ -169,7 +183,7 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     }
     for await (const part of (req.iterator ? req.iterator({destroyOnReturn:false}) : req.body || [])) {
       size += part.length;
-      requireThat(size <= allowedBytes,413,'添付ファイルの上限を超えています。');
+      requireThat(size <= maxBytes,413,tooLarge);
       chunks.push(part);
     }
     return {size,body:Buffer.concat(chunks)};
@@ -253,6 +267,95 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
       'X-Content-Type-Options':'nosniff',...partialHeaders
     }).end(body);
   }
+  function previewReadLookup(room,id,uid,memberScoped,stamp) {
+    const where = memberScoped ? `SELECT p.jpeg FROM community_attachment_previews p
+      JOIN community_attachments a ON a.id=p.attachment
+      JOIN messages m ON m.id=a.mid AND m.room=a.room AND m.deleted IS NULL
+      JOIN members x ON x.room=a.room AND x.uid=?
+      WHERE a.id=? AND a.ready=1 AND a.purge_after IS NULL AND p.expires>? AND m.at>?` :
+      `SELECT p.jpeg FROM community_attachment_previews p
+      JOIN community_attachments a ON a.id=p.attachment
+      JOIN messages m ON m.id=a.mid AND m.room=a.room AND m.deleted IS NULL
+      WHERE a.id=? AND a.room=? AND a.ready=1 AND a.purge_after IS NULL AND p.expires>? AND m.at>?`;
+    const oldest = stamp - attachmentPreviewLifetime;
+    return memberScoped ? store.get(where,uid,id,stamp,oldest) : store.get(where,id,room,stamp,oldest);
+  }
+  function previewWriteLookup(room,id,uid,memberScoped,stamp) {
+    const where = memberScoped ? `SELECT a.id,a.type,a.mid,a.purge_after,m.at AS posted_at
+      FROM community_attachments a
+      LEFT JOIN messages m ON m.id=a.mid AND m.room=a.room
+      JOIN members x ON x.room=a.room AND x.uid=?
+      WHERE a.id=? AND a.uid=? AND a.ready=1 AND
+        ((a.mid IS NULL AND a.purge_after>?) OR
+         (a.mid IS NOT NULL AND a.purge_after IS NULL AND m.deleted IS NULL))` :
+      `SELECT a.id,a.type,a.mid,a.purge_after,m.at AS posted_at
+      FROM community_attachments a LEFT JOIN messages m ON m.id=a.mid AND m.room=a.room
+      WHERE a.id=? AND a.room=? AND a.uid=? AND a.ready=1 AND
+        ((a.mid IS NULL AND a.purge_after>?) OR
+         (a.mid IS NOT NULL AND a.purge_after IS NULL AND m.deleted IS NULL))`;
+    return memberScoped ? store.get(where,uid,id,uid,stamp) : store.get(where,id,room,uid,stamp);
+  }
+  async function servePreview(room,id,{res,user,requireThat,stillAuthorized},{memberScoped=false}={}) {
+    const stamp=now();
+    const item=previewReadLookup(room,id,user?.id,memberScoped,stamp);
+    requireThat(item && media && stillAuthorized(),404,'プレビューを表示できません。');
+    const body=Buffer.from(item.jpeg);
+    res.writeHead(200,{
+      'Content-Type':'image/jpeg','Content-Length':String(body.length),
+      'Cache-Control':'private, no-store','Vary':'Cookie',
+      'Cross-Origin-Resource-Policy':'same-origin','X-Content-Type-Options':'nosniff'
+    }).end(body);
+  }
+  async function writePreview(room,id,context,{memberScoped=false}={}) {
+    const {req,res,user,json,requireThat,stillAuthorized}=context;
+    requireThat(activePreviewWrites<8,429,'プレビューの処理が混み合っています。少し待ってからお試しください。');
+    const initial=previewWriteLookup(room,id,user.id,memberScoped,now());
+    requireThat(initial && media && /^(?:image|video)\//.test(initial.type) && stillAuthorized(),
+      404,'プレビューを登録できません。');
+    requireThat(req.headers['content-type']?.split(';',1)[0]==='image/jpeg',415,
+      'プレビューはJPEG形式で送信してください。');
+    requireThat(!(Number(req.headers['content-length'])>attachmentPreviewMaxBytes),413,
+      'プレビューの容量は8KB以内にしてください。');
+    activePreviewWrites++;
+    try {
+      const {size,body}=await uploadBody(req,requireThat,{
+        maxBytes:attachmentPreviewMaxBytes,tooLarge:'プレビューの容量は8KB以内にしてください。',
+        readTimeout:Math.min(uploadReadTimeoutMs,30_000),readIdle:Math.min(uploadReadIdleMs,10_000)
+      });
+      const dimensions=size&&inspectAttachmentPreview(body);
+      requireThat(dimensions,415,'プレビュー画像の内容を確認してください。');
+      let created=false;
+      let expires;
+      store.transaction(()=>{
+        const stamp=now();
+        requireThat(stillAuthorized(),401,'サインインしてください。');
+        const current=previewWriteLookup(room,id,user.id,memberScoped,stamp);
+        requireThat(current && /^(?:image|video)\//.test(current.type),404,'プレビューを登録できません。');
+        expires=current.mid===null ? current.purge_after : current.posted_at+attachmentPreviewLifetime;
+        requireThat(Number.isSafeInteger(expires) && expires>stamp,410,'プレビューの保存期間を過ぎています。');
+        store.run('DELETE FROM community_attachment_previews WHERE expires<=?',stamp);
+        const existing=store.get('SELECT jpeg,width,height,expires FROM community_attachment_previews WHERE attachment=?',id);
+        if(existing) {
+          requireThat(Buffer.from(existing.jpeg).equals(body),409,'この添付にはプレビューが登録済みです。');
+          dimensions.width=existing.width;
+          dimensions.height=existing.height;
+          expires=existing.expires;
+          return;
+        }
+        requireThat(store.get('SELECT count(*) AS n FROM community_attachment_previews').n<maxStoredPreviews,
+          507,'プレビューの保存上限に達しました。');
+        store.run(`INSERT INTO community_attachment_previews(attachment,jpeg,width,height,expires)
+          VALUES (?,?,?,?,?)`,id,body,dimensions.width,dimensions.height,expires);
+        created=true;
+      });
+      json(res,created?201:200,{ok:true,preview:true,width:dimensions.width,height:dimensions.height,expires});
+    } finally { activePreviewWrites--; }
+  }
+  async function preview(room,id,context,{memberScoped=false}={}) {
+    if(context.method==='GET') return servePreview(room,id,context,{memberScoped});
+    if(context.method==='PUT') return writePreview(room,id,context,{memberScoped});
+    context.requireThat(false,404,'指定された操作は見つかりません。');
+  }
   async function raw(context) {
     const {path,method,req,res,user,requireThat,stillAuthorized} = context;
     const incoming = method === 'POST' && path.match(/^\/api\/rooms\/([\w-]{1,64})\/uploads$/);
@@ -260,12 +363,28 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
       await upload(incoming[1],context);
       return true;
     }
+    const previewRequest = (method === 'GET' || method === 'PUT') &&
+      path.match(/^\/api\/attachments\/([0-9a-f-]{36})\/preview$/);
+    if (previewRequest) {
+      await preview(undefined,previewRequest[1],context,{memberScoped:true});
+      return true;
+    }
     const outgoing = (method === 'GET' || method === 'HEAD') && path.match(/^\/api\/attachments\/([0-9a-f-]{36})$/);
-    if (!outgoing) return false;
-    await serveAttachment(undefined,outgoing[1],context,{memberScoped:true});
-    return true;
+    if (outgoing) {
+      await serveAttachment(undefined,outgoing[1],context,{memberScoped:true});
+      return true;
+    }
+    return false;
   }
-  function library(room,url,requireThat) {
+  function previewMetadata(item,uid,stamp) {
+    const {previewOwner,previewPostedAt,hasPreview,...publicItem}=item;
+    if (/^(?:image|video)\//.test(publicItem.type)) {
+      publicItem.preview=!!hasPreview;
+      publicItem.previewWritable=previewOwner===uid && previewPostedAt+attachmentPreviewLifetime>stamp;
+    }
+    return publicItem;
+  }
+  function library(room,url,requireThat,uid) {
     const kind = url.searchParams.get('kind');
     const before = url.searchParams.get('before');
     const query = url.searchParams.has('q') ?
@@ -278,16 +397,24 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
         JOIN messages m ON m.id=l.mid AND m.deleted IS NULL WHERE l.room=? AND l.id<? ORDER BY l.id DESC LIMIT 31`,room,edge);
     } else {
       requireThat(['images','videos','files'].includes(kind),400,'一覧の種類を確認してください。');
-      items = store.all(`SELECT a.rowid AS cursor,a.id,a.name,a.type,a.size,a.mid,m.at FROM community_attachments a
-        JOIN messages m ON m.id=a.mid AND m.deleted IS NULL WHERE a.room=? AND a.rowid<?
+      const stamp=now();
+      items = store.all(`SELECT a.rowid AS cursor,a.id,a.name,a.type,a.size,a.mid,m.at,
+        m.at AS previewPostedAt,
+        a.uid AS previewOwner,p.attachment IS NOT NULL AS hasPreview
+        FROM community_attachments a
+        JOIN messages m ON m.id=a.mid AND m.deleted IS NULL
+        LEFT JOIN community_attachment_previews p ON p.attachment=a.id AND p.expires>?
+        WHERE a.room=? AND a.rowid<?
         AND a.ready=1 AND a.purge_after IS NULL
         AND ((?='images' AND a.type LIKE 'image/%') OR (?='videos' AND a.type LIKE 'video/%')
           OR (?='files' AND a.type NOT LIKE 'image/%' AND a.type NOT LIKE 'video/%'))
         AND (?='' OR instr(lower(a.name),lower(?))>0)
-        ORDER BY a.rowid DESC LIMIT 31`,room,edge,kind,kind,kind,query,query);
+        ORDER BY a.rowid DESC LIMIT 31`,stamp,room,edge,kind,kind,kind,query,query);
     }
     const page = items.slice(0,30);
-    return {items:page.map(({cursor,...item})=>item),next:items.length>30 ? page.at(-1).cursor : null};
+    const stamp=now();
+    return {items:page.map(({cursor,...item})=>kind==='links' ? item : previewMetadata(item,uid,stamp)),
+      next:items.length>30 ? page.at(-1).cursor : null};
   }
   function note(room,{method,user,data,res,json,requireThat}) {
     if (method === 'GET') {
@@ -432,7 +559,7 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     const member = roomMember(store,room,user.id);
     requireThat(member,404,'この会話は表示できません。');
     if (action === 'library' && method === 'GET' && !taskId) {
-      json(res,200,library(room,url,requireThat));
+      json(res,200,library(room,url,requireThat,user.id));
       return true;
     }
     if (action === 'note' && !taskId) return note(room,context);
@@ -454,12 +581,18 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
   }
   function recordPost({room,mid,body,prepared}) {
     if (!prepared) return;
-    for (const id of prepared.attachments) store.run('UPDATE community_attachments SET mid=?,purge_after=NULL WHERE id=?',mid,id);
+    for (const id of prepared.attachments) {
+      store.run('UPDATE community_attachments SET mid=?,purge_after=NULL WHERE id=?',mid,id);
+      store.run(`UPDATE community_attachment_previews SET expires=(SELECT at+? FROM messages WHERE id=?)
+        WHERE attachment=?`,attachmentPreviewLifetime,mid,id);
+    }
     for (const target of prepared.mentions) store.run('INSERT INTO community_mentions VALUES (?,?)',mid,target);
     setLinks(store,room,mid,body);
   }
   function edited({room,mid,body}) { setLinks(store,room,mid,body); }
   function deleted({mid}) {
+    store.run(`DELETE FROM community_attachment_previews WHERE attachment IN
+      (SELECT id FROM community_attachments WHERE mid=?)`,mid);
     store.run('UPDATE community_attachments SET purge_after=? WHERE mid=?',now(),mid);
     store.run('DELETE FROM community_links WHERE mid=?',mid);
     store.run('DELETE FROM community_mentions WHERE mid=?',mid);
@@ -472,18 +605,23 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     }
     return byId;
   };
-  function decorateAttachments({room,result}) {
+  function decorateAttachments({room,uid,result}) {
     if (!result.rows.length) return result;
     const lo = result.rows[0].id;
     const hi = result.rows.at(-1).id;
-    const assets = store.all(`SELECT id,mid,name,type,size FROM community_attachments
-      WHERE room=? AND mid BETWEEN ? AND ? AND ready=1 AND purge_after IS NULL ORDER BY at,id`,room,lo,hi);
+    const stamp=now();
+    const assets = store.all(`SELECT a.id,a.mid,a.name,a.type,a.size,m.at AS previewPostedAt,a.uid AS previewOwner,
+      p.attachment IS NOT NULL AS hasPreview FROM community_attachments a
+      JOIN messages m ON m.id=a.mid AND m.room=a.room AND m.deleted IS NULL
+      LEFT JOIN community_attachment_previews p ON p.attachment=a.id AND p.expires>?
+      WHERE a.room=? AND a.mid BETWEEN ? AND ? AND a.ready=1 AND a.purge_after IS NULL ORDER BY a.at,a.id`,
+    stamp,room,lo,hi).map(item=>previewMetadata(item,uid,stamp));
     const files = groups(assets);
     for (const row of result.rows) row.attachments = row.deleted ? [] : files.get(row.id) || [];
     return result;
   }
-  function decorate({room,result}) {
-    decorateAttachments({room,result});
+  function decorate({room,uid,result}) {
+    decorateAttachments({room,uid,result});
     if (!result.rows.length) return result;
     const lo = result.rows[0].id;
     const hi = result.rows.at(-1).id;
@@ -498,7 +636,8 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
   const operatorAttachments = {
     upload,
     serve:(room,id,context)=>serveAttachment(room,id,context),
-    decorateRows:(room,rows)=>decorateAttachments({room,result:{rows}}).rows,
+    preview:(room,id,context)=>preview(room,id,context),
+    decorateRows:(room,rows,uid)=>decorateAttachments({room,uid,result:{rows}}).rows,
     attachmentsEnabled:!!media,
     attachmentMaxBytes:allowedBytes
   };

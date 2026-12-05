@@ -5,6 +5,7 @@ import { avatarImageSize, defaultAvatar, findAnimal, isCustomAvatar, otherAvatar
 import { findReaction, findSticker, legacyReactions, mascotReactions } from './stickers.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, canonicalAttachmentType, attachmentFormatMessage } from './attachment-formats.js';
+import { attachmentMediaCard, generateAttachmentPreview, storeAttachmentPreview } from './attachment-preview.js';
 
 const narrowChat = matchMedia('(max-width: 960px)');
 const webDemo = /^\/demo\/?$/.test(location.pathname);
@@ -57,11 +58,14 @@ const attachmentUrl = id => apiPath('/api/attachments/'+encodeURIComponent(id));
 async function uploadFile(room,file) {
   const type=canonicalAttachmentType(file.name,file.type);
   if(!type) throw new Error(attachmentFormatMessage);
+  const previewPromise=generateAttachmentPreview(file,type);
   const res = await fetch(apiPath('/api/rooms/'+room+'/uploads'),{
     method:'POST',headers:{'Content-Type':type,'X-File-Name':encodeURIComponent(file.name)},body:file
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'ファイルをアップロードできませんでした。');
+  const preview=await previewPromise;
+  if(preview && await storeAttachmentPreview(attachmentUrl(data.id),preview))data.preview=true;
   return data;
 }
 function toast(message) {
@@ -757,6 +761,7 @@ function libraryItem(item,kind) {
   }
   const image = kind==='images' || item.type?.startsWith('image/');
   const video = kind==='videos' || item.type?.startsWith('video/');
+  if(image || video)return attachmentMediaCard(item,attachmentUrl(item.id),{variant:'library',meta:formatBytes(item.size)+' · '+formatDate(item.at)});
   return e('a',{class:'library-item '+(image?'image-item':'file-item'),href:attachmentUrl(item.id),target:'_blank',rel:'noreferrer'},
     image ? e('img',{src:attachmentUrl(item.id),alt:'',loading:'lazy'}) : e('span',{class:'library-icon',icon:video?'video':'file'}),
     e('span',{class:'library-copy'},e('b',{},item.name || 'ファイル'),e('small',{},formatBytes(item.size)+' · '+formatDate(item.at))),e('span',{icon:'download'}));
@@ -1500,13 +1505,12 @@ function attachmentCards(items=[]) {
   for (const item of items) {
     const image=item.type?.startsWith('image/');
     const video=item.type?.startsWith('video/');
-    if (video) {
-      host.append(e('figure',{class:'message-video'},e('video',{src:attachmentUrl(item.id),controls:true,preload:'none','aria-label':item.name || '添付動画'}),e('figcaption',{},item.name || '添付動画')));
+    if (video || image) {
+      host.append(attachmentMediaCard(item,attachmentUrl(item.id),{variant:'message',meta:formatBytes(item.size)}));
       continue;
     }
     const link=e('a',{class:'message-attachment '+(image?'photo':'document'),href:attachmentUrl(item.id),target:'_blank',rel:'noreferrer'});
-    if (image) link.append(e('img',{src:attachmentUrl(item.id),alt:item.name || '添付画像',loading:'lazy'}));
-    else link.append(e('span',{class:'attachment-file-icon',icon:'file'}),e('span',{},e('b',{},item.name || '添付ファイル'),e('small',{},formatBytes(item.size))));
+    link.append(e('span',{class:'attachment-file-icon',icon:'file'}),e('span',{},e('b',{},item.name || '添付ファイル'),e('small',{},formatBytes(item.size))));
     host.append(link);
   }
   return host;

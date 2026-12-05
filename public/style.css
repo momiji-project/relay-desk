@@ -1,3 +1,4 @@
+@import url('/attachment-preview.css');
 :root {
   color-scheme:light;
   --ink:#273025; --muted:#515e4e; --tertiary:#616b5c;

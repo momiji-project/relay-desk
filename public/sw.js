@@ -1,4 +1,4 @@
-const cacheName = 'towanote-shell-v19';
+const cacheName = 'towanote-shell-v20';
 const safeAssets = new Set([
   '/',
   '/index.html',
@@ -6,6 +6,8 @@ const safeAssets = new Set([
   '/ui.js',
   '/avatars.js',
   '/attachment-formats.js',
+  '/attachment-preview.js',
+  '/attachment-preview.css',
   '/stickers.js',
   '/sticker-ui.js',
   '/sticker.css',

@@ -4,6 +4,9 @@ import { fixture } from './support.mjs';
 import { Store } from '../store.mjs';
 import { createCommunity } from '../community.mjs';
 
+const jpeg=Buffer.from('/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABNAAEBAAAAAAAAAAAAAAAAAAAAAwEBAQEAAAAAAAAAAAAAAAAAAAQFEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAGAAgAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AsAxEIAAAAAD/2Q==','base64');
+const jpegHeaders={'Content-Type':'image/jpeg'};
+
 function browser(url) {
   const jar=new Map();
   return async (route,method='GET',body,extra={})=>{
@@ -38,6 +41,100 @@ async function setup(t,options={}) {
 function upload(request,path,name,body) {
   return request(path,'POST',body,{'Content-Type':'text/plain','x-file-name':encodeURIComponent(name)});
 }
+
+test('軽量プレビューは原本を読み込まず、会話と投稿者の権限を守る',async t=>{
+  const objects=new Map();
+  let originalReads=0;
+  const media={
+    async put(id,body) { objects.set(id,body); },
+    async get(id) { originalReads++; return objects.get(id); },
+    async delete(id) { objects.delete(id); }
+  };
+  const {url,operator,member,account,otherAccount,room}=await setup(t,{media});
+  const outsider=browser(url);
+  await outsider('/api/demo','POST',{id:'nao'});
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const base='/api/rooms/'+room;
+  const staged=await member(base+'/uploads','POST',png,{
+    'Content-Type':'image/png','x-file-name':encodeURIComponent('写真の検証.png')
+  });
+  assert.equal(staged.status,201);
+  const id=staged.result.id;
+  const preview='/api/attachments/'+id+'/preview';
+  const management='/api/manage/accounts/'+account+'/conversations/'+room+'/attachments/'+id+'/preview';
+  assert.equal((await member(preview,'PUT',png,jpegHeaders)).status,415);
+  assert.ok([200,201,204].includes((await member(preview,'PUT',jpeg,jpegHeaders)).status));
+  assert.equal((await member(preview)).status,404);
+  const posted=await member(base+'/messages','POST',{body:'',attachments:[id],request:crypto.randomUUID()});
+  assert.equal(posted.status,201);
+  const memberHistory=(await member(base+'/messages')).result.rows.at(-1).attachments[0];
+  assert.equal(memberHistory.preview,true);
+  assert.equal((await member(base+'/library?kind=images')).result.items[0].preview,true);
+  assert.ok([403,404].includes((await outsider(preview)).status));
+  assert.ok([403,404].includes((await operator(management,'PUT',jpeg,jpegHeaders)).status));
+  const operatorPreview=await operator(management);
+  assert.equal(operatorPreview.status,200);
+  assert.deepEqual(operatorPreview.result,jpeg);
+  const publicPreview=await member(preview);
+  assert.equal(publicPreview.status,200);
+  assert.deepEqual(publicPreview.result,jpeg);
+  assert.match(publicPreview.headers.get('cache-control'),/no-store/);
+  assert.equal((await operator(management.replace(account,otherAccount))).status,404);
+  assert.equal(originalReads,0);
+  const original=await member('/api/attachments/'+id);
+  assert.deepEqual(original.result,png);
+  assert.equal(originalReads,1);
+  assert.equal((await member('/api/messages/'+posted.result.id+'/delete','POST')).status,200);
+  assert.equal((await member(preview)).status,404);
+});
+
+test('既存動画の遅延生成は投稿時刻から180日で終了し、原本は引き続き取得できる',async t=>{
+  const store=new Store(':memory:','demo');
+  t.after(()=>store.db.close());
+  store.seed();
+  const original=Buffer.from('fixture original media');
+  const published=Date.now()-30*24*60*60*1000;
+  let clock=Date.now();
+  let originalReads=0;
+  const community=createCommunity(store,{
+    media:{get:async()=>{originalReads++;return original;},delete:async()=>{}},now:()=>clock
+  });
+  const room=store.get('SELECT room FROM members WHERE uid=? LIMIT 1','aki').room;
+  const {id:mid}=store.get('INSERT INTO messages(room,uid,body,at) VALUES (?,?,?,?) RETURNING id',
+    room,'aki','旧動画',published);
+  const id=crypto.randomUUID();
+  store.run(`INSERT INTO community_attachments(id,room,uid,mid,name,type,size,at,ready)
+    VALUES (?,?,?,?,?,?,?,?,1)`,id,room,'aki',mid,'旧動画.mp4','video/mp4',original.length,published);
+  const attachment='/api/attachments/'+id;
+  async function fetchRaw(path,method='GET',body) {
+    let output;
+    const requireThat=(condition,status)=>{ if(!condition) throw Object.assign(new Error('rejected'),{status}); };
+    try {
+      await community.raw({path,method,user:{id:'aki'},stillAuthorized:()=>true,requireThat,
+        req:{headers:body?{'content-type':'image/jpeg'}:{},body:body?new Response(body).body:undefined},
+        json:(_res,status,value)=>{output={status,body:value};},
+        res:{writeHead(status) {return {end(value){output={status,body:value};}};}}
+      });
+    } catch(error) {
+      if(!error.status) throw error;
+      return {status:error.status};
+    }
+    return output;
+  }
+  const preview=attachment+'/preview';
+  assert.equal((await fetchRaw(preview)).status,404);
+  assert.ok([200,201,204].includes((await fetchRaw(preview,'PUT',jpeg)).status));
+  const boundary=published+180*24*60*60*1000;
+  clock=boundary-1;
+  assert.equal((await fetchRaw(preview)).status,200);
+  clock=boundary;
+  assert.equal((await fetchRaw(preview)).status,404);
+  await community.sweep();
+  assert.ok([403,404,410].includes((await fetchRaw(preview,'PUT',jpeg)).status));
+  assert.equal(originalReads,0);
+  assert.deepEqual((await fetchRaw(attachment)).body,original);
+  assert.equal(originalReads,1);
+});
 
 test('公式1対1の添付を利用者とBusinessが双方向で送受信できる',async t=>{
   const {operator,member,account,room}=await setup(t);
