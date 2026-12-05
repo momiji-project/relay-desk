@@ -1,4 +1,5 @@
 import { showBusinessConsole } from './business-console.js';
+import { businessProfileEditor } from './business-profile.js';
 import { findReaction, findSticker } from './stickers.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, attachmentFormatMessage, canonicalAttachmentType } from './attachment-formats.js';
@@ -8,7 +9,7 @@ const apiRoot=demo?'/demo/api/manage':'/api/manage';
 const home=demo?'/demo':'/';
 const state={session:null,accounts:[],selected:null,detail:null,view:'groups',thread:null,invite:null,
   uploads:new Map(),pendingSends:new Map(),filters:{groups:{priority:''},threads:{priority:'',status:'all'}}};
-const accountViews=['groups','threads','members','campaigns','menu','settings'];
+const accountViews=['groups','threads','members','campaigns','menu','profile','settings'];
 const workflowLabels={'':'未設定',new:'受付','in-progress':'対応中',waiting:'回答待ち',done:'完了'};
 const priorities=[1,2,3,4,5];
 let campaignAudience;
@@ -16,6 +17,15 @@ let contentRevision=0;
 let inviteVerificationSequence=0;
 let articlesDialogSequence=0;
 const $=id=>document.getElementById(id);
+const compactRail=matchMedia('(max-width:760px)');
+function setAccountMenu(open) {
+  const expanded=compactRail.matches && open;
+  $('console').classList.toggle('menu-open',expanded);
+  $('mobile-menu').setAttribute('aria-expanded',String(expanded));
+  $('account-rail').inert=compactRail.matches && !expanded;
+  $('account-rail').setAttribute('aria-hidden',String($('account-rail').inert));
+  $('account-drawer-scrim').setAttribute('aria-hidden',String(!expanded));
+}
 const el=(tag,attrs={},...children)=>{
   const out=document.createElement(tag);
   for(const [key,value] of Object.entries(attrs)){
@@ -166,7 +176,7 @@ async function selectAccount(id,write=true){
   if (state.selected!==id) state.filters={groups:{priority:''},threads:{priority:'',status:'all'}};
   closeDialog();
   state.selected=id;state.thread=null;state.detail=null;if(write)saveRoute(id);renderAccounts();
-  $('console').classList.remove('menu-open');$('mobile-menu').setAttribute('aria-expanded','false');
+  setAccountMenu(false);
   $('account-workspace').hidden=true;$('empty-workspace').hidden=false;
   $('empty-workspace').replaceChildren(tx('p','運営アカウントを読み込んでいます…',{class:'loading'}));
   try{
@@ -289,6 +299,7 @@ function renderContent(){
   if(!state.detail)return;
   if(state.view==='threads')threadsView();
   else if(state.view==='members')membersView();
+  else if(state.view==='profile') void renderBusinessProfile(revision);
   else if(['campaigns','menu','settings'].includes(state.view)){
     const account=state.selected;
     const path='/accounts/'+encodeURIComponent(account)+'/';
@@ -300,6 +311,32 @@ function renderContent(){
       current:()=>state.selected===account && contentRevision===revision,
       openDialog,closeDialog,toast,initialAudience});
   }else groupsView();
+}
+async function renderBusinessProfile(revision){
+  const account=state.selected;
+  const path='/accounts/'+encodeURIComponent(account)+'/profile';
+  const host=$('content');
+  const current=()=>state.selected===account && contentRevision===revision;
+  host.replaceChildren(tx('p','公開プロフィールを読み込み中…'));
+  try {
+    const {profile}=await api(path);
+    if(!current())return;
+    host.replaceChildren(businessProfileEditor(profile,{
+      canEdit:['owner','admin'].includes(state.detail.account.role),
+      save:async data=>(await api(path,'PATCH',data)).profile,
+      onSaved:value=>{
+        if(!current())return;
+        state.detail.account.name=value.name;
+        const listed=state.accounts.find(item=>item.id===account);
+        if(listed)listed.name=value.name;
+        renderDetailCounts(state.detail);
+        renderAccounts();
+        toast('公開プロフィールを保存しました。');
+      }
+    }));
+  } catch(error) {
+    if(current())host.replaceChildren(tx('p',error.message,{role:'alert'}));
+  }
 }
 function openDialog(title,...children){
   $('dialog-title').textContent=title;$('dialog-body').replaceChildren(...children);
@@ -845,7 +882,10 @@ async function openThread(thread,kind='thread',initialQuote=null){
   let pendingSticker;
   function openStickers() {
     if((state.uploads.get(draftKey)||[]).length) return;
-    openDialog('スタンプ',stickerPicker({onSend:async(stickerId,picker)=>{
+    openDialog('スタンプ',stickerPicker({preferences:{
+      load:()=>api('/sticker-preferences'),
+      favorite:(id,favorite)=>api('/sticker-preferences','PATCH',{id,favorite})
+    },onSend:async(stickerId,picker)=>{
       const quoteId=quote ? quote.room+':'+quote.mid : null;
       if (pendingSticker?.stickerId!==stickerId || pendingSticker.quoteId!==quoteId) {
         pendingSticker={stickerId,quoteId,request:crypto.randomUUID()};
@@ -964,7 +1004,14 @@ $('new-group').addEventListener('click',groupDialog);
 $('invite-operator').addEventListener('click',operatorInvite);
 $('dialog-close').addEventListener('click',closeDialog);
 $('dialog').addEventListener('click',event=>{if(event.target===$('dialog'))closeDialog();});
-$('mobile-menu').addEventListener('click',()=>{const open=$('console').classList.toggle('menu-open');$('mobile-menu').setAttribute('aria-expanded',String(open));});
+$('mobile-menu').addEventListener('click',()=>setAccountMenu(!$('console').classList.contains('menu-open')));
+function dismissAccountMenu(){ setAccountMenu(false);$('mobile-menu').focus(); }
+$('account-drawer-scrim').addEventListener('click',dismissAccountMenu);
+compactRail.addEventListener('change',()=>setAccountMenu(false));
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!$('dialog').open&&$('console').classList.contains('menu-open')) dismissAccountMenu();
+});
+setAccountMenu(false);
 for(const tab of $('section-tabs').querySelectorAll('button'))tab.addEventListener('click',()=>setView(tab.dataset.view));
 addEventListener('hashchange',()=>{
   if(!state.session?.me){void verifyInviteFromHash();return;}

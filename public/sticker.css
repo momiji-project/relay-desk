@@ -46,7 +46,13 @@
 .towa-reaction-choice:hover { background:#eef2eb; }
 .towa-sticker-reaction { display:inline-flex; align-items:center; gap:4px; }
 #desk.member-chat .message-meta .reaction.towa-sticker-reaction { min-height:32px; }
-.towa-sticker-picker { display:grid; gap:9px; min-width:0; }
+.towa-sticker-picker { display:grid; min-width:0; }
+.towa-sticker-browsing { display:grid; gap:9px; min-width:0; }
+.towa-sticker-picker [hidden] { display:none; }
+.towa-sticker-tabs { display:flex; gap:4px; padding:3px; border:1px solid #dae3d6; border-radius:11px; background:#f1f4ed; }
+.towa-sticker-tab { flex:1; min-height:34px; border:0; border-radius:8px; background:none; color:#4a5747; font-weight:750; }
+.towa-sticker-tab:hover { background:#e4ebe0; }
+.towa-sticker-tab[aria-pressed="true"] { color:#293c2c; background:#fff; box-shadow:0 1px 3px #36483229; }
 .towa-sticker-controls { display:grid; grid-template-columns:minmax(90px,.7fr) minmax(0,1.3fr); gap:10px; }
 .towa-sticker-controls label { display:grid; gap:3px; color:#485447; font-size:11px; font-weight:750; }
 .towa-sticker-controls :is(select,input) {
@@ -89,13 +95,22 @@
 .towa-sticker-choice .towa-sticker { width:100%; }
 .towa-sticker-choice:hover,.towa-sticker-choice[aria-pressed="true"] { background:#e9f0e5; border-color:#819879; }
 .towa-sticker-choice[aria-pressed="true"] { box-shadow:inset 0 0 0 1px #819879; }
-.towa-sticker-confirm { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 10px; align-items:center; border-top:1px solid #dce4d7; padding-top:6px; }
-.towa-sticker-preview { min-height:52px; display:flex; align-items:center; color:#596555; font-size:11px; }
-.towa-sticker-preview .towa-sticker { width:96px; }
-.towa-sticker-confirm .towa-sticker-error { grid-column:1 / -1; grid-row:2; margin:0; color:#a33336; font-size:12px; }
-.towa-sticker-send { min-height:42px; grid-column:2; grid-row:1; border:1px solid #405840; border-radius:10px; padding:6px 10px; background:#405840; color:#fff; font-weight:800; }
+.towa-sticker-overlay { position:absolute; inset:0; z-index:3; display:grid; place-items:center; padding:12px; background:#19261bd1; }
+.towa-sticker-confirm { position:relative; display:grid; gap:9px; width:min(354px,100%); justify-items:center; padding:22px 12px 13px; border:1px solid #d4e0cf; border-radius:19px; background:#f8faf5; box-shadow:0 20px 56px #10221780; animation:towa-sticker-reveal 170ms ease-out both; }
+@keyframes towa-sticker-reveal { from { opacity:0; transform:translateY(7px) scale(.96); } }
+.towa-sticker-close { position:absolute; top:7px; right:7px; display:grid; place-items:center; width:36px; height:36px; border:0; border-radius:50%; color:#3c533c; background:#e9efe3; }
+.towa-sticker-close svg { width:16px; height:16px; }
+.towa-sticker-preview { display:grid; place-items:center; padding:0; border:0; background:none; cursor:pointer; }
+.towa-sticker-preview .towa-sticker { width:min(252px,62vw,43dvh); }
+.towa-sticker-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; }
+.towa-sticker-confirm .towa-sticker-error { margin:0; color:#a33336; font-size:12px; }
+.towa-sticker-send,.towa-sticker-favorite { min-height:42px; border:1px solid #405840; border-radius:10px; padding:6px 10px; color:#fff; background:#405840; font-weight:800; }
+.towa-sticker-favorite { border-color:#cedacd; color:#405840; background:#fff; }
+.towa-sticker-favorite[aria-pressed="true"] { color:#314833; background:#e4eee1; }
+.towa-sticker-favorite:disabled { opacity:.65; }
 .towa-sticker-send:disabled { background:#e9eee6; border-color:#dbe3d7; color:#5a6559; cursor:default; }
-:is(.towa-reaction-choice,.towa-sticker-choice,.towa-sticker-filter,.towa-sticker-send):focus-visible { outline:2px solid #315d3b; outline-offset:2px; }
+:is(.towa-reaction-choice,.towa-sticker-choice,.towa-sticker-tab,.towa-sticker-close,.towa-sticker-preview,.towa-sticker-favorite,.towa-sticker-filter,.towa-sticker-send):focus-visible { outline:2px solid #315d3b; outline-offset:2px; }
+@media (prefers-reduced-motion:reduce) { .towa-sticker-confirm { animation:none; } }
 .towa-sticker-open { display:inline-grid; place-items:center; min-width:34px; min-height:34px; --reaction-art-size:25px; }
 .towa-sticker-open .towa-reaction-art { margin:auto; }
 @media (max-width:600px) {

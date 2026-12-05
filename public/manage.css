@@ -153,3 +153,12 @@ dialog{width:min(500px,calc(100% - 24px));max-height:calc(100dvh - 34px);padding
   .business-article-action { justify-items:stretch; }
   .business-article-action-status { max-width:none; text-align:left; }
 }
+.account-drawer-scrim { display:none; }
+@media (max-width:760px) {
+  .account-drawer-scrim { position:fixed; z-index:9; inset:64px 0 0; display:block; width:100%; border:0; opacity:0; pointer-events:none; background:#22312553; transition:opacity 210ms ease; }
+  .console.menu-open .account-drawer-scrim { opacity:1; pointer-events:auto; }
+  .console .account-rail { transition:translate 250ms cubic-bezier(.22,.8,.22,1); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .console .account-rail,.account-drawer-scrim { transition:none; }
+}

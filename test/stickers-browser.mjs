@@ -30,10 +30,25 @@ async function pickSticker(page,id,query,version) {
   await choice.waitFor();
   assert.equal(await choice.textContent(),'');
   await assertRenderedSticker(choice.locator('.towa-sticker'),id,version,60);
+  const choiceWidth=(await choice.boundingBox()).width;
   await choice.click();
   const preview=dialog.locator('.towa-sticker-preview');
   assert.equal(await preview.textContent(),'');
   await assertRenderedSticker(preview.locator('.towa-sticker'),id,version,90);
+  assert.ok((await preview.boundingBox()).width>choiceWidth*1.4);
+  if (id==='red-panda:morning') {
+    const overlay=dialog.locator('.towa-sticker-overlay');
+    await preview.click();
+    await overlay.waitFor({state:'hidden'});
+    assert.equal(await choice.evaluate(node=>node===document.activeElement),true);
+    await choice.click();
+    await button(dialog,'お気に入りに追加').click();
+    await button(dialog,'お気に入りから外す').waitFor();
+    await button(dialog,'スタンプの確認を閉じる').click();
+    await button(dialog,'お気に入り').click();
+    await choice.click();
+    await assertRenderedSticker(preview.locator('.towa-sticker'),id,version,160);
+  }
   if (screenshots && id==='red-panda:morning') {
     await dialog.screenshot({path:screenshots+'/sticker-picker.png'});
   }
@@ -99,11 +114,20 @@ try {
   await button(mobilePicker,'承知しました').tap();
   await assertRenderedSticker(mobilePicker.locator('.towa-sticker-preview .towa-sticker'),'mouse:understood',4,90);
   assert.equal(await button(mobilePicker,'スタンプを送信').isEnabled(),true);
+  await button(mobilePicker,'スタンプの確認を閉じる').tap();
+  assert.equal(await button(mobilePicker,'スタンプを送信').isVisible(),false);
   await mobilePicker.getByRole('button',{name:'閉じる',exact:true}).tap();
 
   await pickSticker(author,'mouse:morning','おはよう',3);
   await pickSticker(author,'rabbit:morning','おはよう',4);
   await pickSticker(author,'red-panda:morning','おはよう',5);
+  await button(author,'スタンプを開く').click();
+  const recentlyUsed=author.getByRole('dialog',{name:'スタンプ',exact:true});
+  await button(recentlyUsed,'履歴').click();
+  const recentChoice=recentlyUsed.locator('.towa-sticker-choice[data-sticker="red-panda:morning"]');
+  await recentChoice.waitFor();
+  assert.equal(await recentlyUsed.locator('.towa-sticker-choice').count(),3);
+  await button(recentlyUsed,'閉じる').click();
   const sent=author.locator('#messages').getByRole('article').filter({has:author.getByRole('img',{name:'ウサギのスタンプ「おはようございます」'})}).last();
   await sent.waitFor();
   assert.equal(await sent.locator('.towa-sticker-caption').count(),0);

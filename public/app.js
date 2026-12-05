@@ -1,5 +1,6 @@
 import { $, e, icon, button, iconButton, avatar, excerpt, formatDate, formatTime } from './ui.js';
 import { businessCard, memberBusinessMenu } from './business-ui.js';
+import { businessProfileCard } from './business-profile.js';
 import { avatarImageSize, defaultAvatar, findAnimal, isCustomAvatar, otherAvatars, zodiacAvatars } from './avatars.js';
 import { findReaction, findSticker, legacyReactions, mascotReactions } from './stickers.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
@@ -88,7 +89,23 @@ function openDialog(title,...children) {
 function closeDialog() { if ($('dialog').open) $('dialog').close(); }
 function empty(text) { return e('p',{class:'empty-note'},text); }
 function headingSymbol(room, normal = false) {
-  return room.kind === 'room' ? e('span',{class:normal?'room-symbol':'row-symbol',icon:'hash'}) : avatar(room,normal?'large':'tiny');
+  return room.kind === 'room' ? e('span',{class:normal?'room-symbol':'row-symbol',icon:'group3'}) : avatar(room,normal?'small':'tiny');
+}
+function officialAvatar(room) {
+  const profile=room?.businessProfile;
+  if (!profile) return null;
+  return e('button',{type:'button',class:'official-profile-trigger','aria-label':profile.name+'の公式プロフィール',
+    'aria-haspopup':'dialog',click:()=>showOfficialProfile(profile.id)},avatar(profile,'small'));
+}
+async function showOfficialProfile(account) {
+  const content=e('div',{},e('p',{role:'status'},'読み込み中…'));
+  openDialog('公式プロフィール',content);
+  try {
+    const {profile}=await api('/api/official-accounts/'+encodeURIComponent(account)+'/profile');
+    if (content.isConnected && $('dialog').open) content.replaceChildren(businessProfileCard(profile));
+  } catch (error) {
+    if (content.isConnected && $('dialog').open) content.replaceChildren(e('p',{role:'alert'},error.message));
+  }
 }
 function draftKey(room) { return 'relay-draft:'+state.me.id+':'+room; }
 function rememberDraft(room,value) {
@@ -114,17 +131,28 @@ function initialConversation() {
   const stored = localStorage.getItem('relay-open:'+state.me.id);
   return state.inbox.find(r=>r.id===stored)?.id || state.inbox.find(r=>r.kind==='room')?.id || state.inbox[0]?.id;
 }
+function syncDrawerScrim() {
+  const visible=narrowChat.matches && ($('desk').classList.contains('nav-open') || (state.detailsOpen && !!currentRoom()));
+  $('drawer-scrim').classList.toggle('active',visible);
+  $('drawer-scrim').setAttribute('aria-hidden',String(!visible));
+}
 function setNavOpen(open) {
   if (open && narrowChat.matches && state.detailsOpen) setDetailsOpen(false);
   $('desk').classList.toggle('nav-open',open && narrowChat.matches);
   $('desk').classList.toggle('nav-collapsed',!open && !narrowChat.matches);
   $('show-nav').setAttribute('aria-expanded',String(open));
+  $('sidebar').inert=!open;
+  $('sidebar').setAttribute('aria-hidden',String(!open));
+  syncDrawerScrim();
   if (!narrowChat.matches) localStorage.setItem('relay-nav-open',open?'1':'0');
 }
 function syncDetailsVisibility() {
   const shown = state.detailsOpen && Boolean(currentRoom());
   $('desk').classList.toggle('details-collapsed',!shown);
-  $('details').hidden = !shown;
+  $('details').hidden = false;
+  $('details').inert = !shown;
+  $('details').setAttribute('aria-hidden',String(!shown));
+  syncDrawerScrim();
   const trigger = document.querySelector('.detail-trigger');
   if (trigger) trigger.setAttribute('aria-expanded',String(shown));
 }
@@ -605,15 +633,16 @@ function renderHeader() {
     $('conversation-head').replaceChildren(e('div',{class:'conversation-titles'},e('h1',{},'会話')));
     return;
   }
-  const kind = room.kind==='room' ? 'グループチャット' : room.official ? '運営への問い合わせ' : '1対1チャット';
+  const kind = room.kind==='room' ? 'グループ' : 'DM';
   const trigger = document.querySelector('.detail-trigger') || iconButton('会話の詳細','info',() => {
     setDetailsOpen(!state.detailsOpen);
     if (state.detailsOpen) $('details').querySelector('.detail-close')?.focus();
   },{class:'icon outlined detail-trigger','aria-controls':'details','aria-expanded':String(state.detailsOpen)});
   const wasFocused = document.activeElement===trigger;
-  $('conversation-head').replaceChildren(headingSymbol(room,true),
-    e('div',{class:'conversation-titles'},e('h1',{},room.title),e('p',{class:'conversation-kind'},kind)),
-    e('div',{class:'header-actions'},trigger));
+  $('conversation-head').replaceChildren(room.kind==='dm' ? officialAvatar(room) || headingSymbol(room,true) : headingSymbol(room,true),
+    e('div',{class:'conversation-titles conversation-title-line'},e('h1',{},room.title),
+      e('span',{class:'conversation-kind',icon:room.kind==='dm'?'lock':null},kind)),
+    e('div',{class:'header-actions'},room.kind==='room'?officialAvatar(room):null,trigger));
   if (wasFocused) trigger.focus();
 }
 
@@ -699,7 +728,7 @@ function detailsAbout(room) {
     button(room.muted?'通知ミュートを解除':'通知をミュート',call(() => preferences({muted:!room.muted})),
       {icon:room.muted?'mute':'bell','aria-pressed':String(!!room.muted)}));
   return e('div',{class:'details-pane',role:'tabpanel'},
-    e('div',{class:'details-main'},e('span',{class:'room-kind',icon:room.kind==='room'?'hash':'lock'},type),e('h3',{},room.title),e('p',{},description)),invite,tools,pinPanel,memberPanel,leave);
+    e('div',{class:'details-main'},e('span',{class:'room-kind',icon:room.kind==='room'?'group3':'lock'},type),e('h3',{},room.title),e('p',{},description)),invite,tools,pinPanel,memberPanel,leave);
 }
 function libraryKey(room,kind) { return room+':'+kind; }
 function revalidateSharedLinks() {
@@ -1053,7 +1082,7 @@ function discover(peopleOnly = false) {
         if (!room.joined) await api('/api/rooms/'+room.id+'/join','POST');
         closeDialog(); await updateInbox(); await selectRoom(room.id);
       }),{class:room.joined?'button small-button':'button primary small-button','aria-label':room.title+'を'+(room.joined?'開く':'選んで参加する')});
-      return e('div',{class:'result room-result'},e('span',{class:'workspace-icon',icon:'hash'}),
+      return e('div',{class:'result room-result'},e('span',{class:'workspace-icon',icon:'group3'}),
         e('div',{class:'result-content'},e('b',{},room.title),e('span',{},room.description || 'グループチャット'),
           e('small',{},room.members+'人が参加'+(room.locked?' · パスワード制':''))),choose);
     });
@@ -1226,7 +1255,7 @@ async function pendingInvitation() {
     sessionStorage.removeItem(inviteStorage); history.replaceState(null,'',entryPath);
     closeDialog(); await updateInbox(); await selectRoom(id); toast('グループに参加しました。');
   }),{class:'button primary'});
-  openDialog('グループへの招待',e('div',{class:'invite-preview'},e('span',{class:'workspace-icon',icon:'hash'}),
+  openDialog('グループへの招待',e('div',{class:'invite-preview'},e('span',{class:'workspace-icon',icon:'group3'}),
     e('h3',{},room.title),e('p',{},room.description || 'グループチャット'),e('small',{},room.members+'人が参加'),join));
 }
 
@@ -1595,7 +1624,7 @@ function messagePanel(m) {
     articleThumbnail(m.linkCard,m.room),e('span',{},e('b',{},m.linkCard.title),e('small',{},excerpt(m.linkCard.url,90))),
     e('span',{icon:'external','aria-hidden':'true'})) : null;
   const article=e('article',{class:'message'+(owned?' own':'')+(m.deleted?' deleted':''),id:'m-'+m.id,tabindex:'-1'},
-    avatar(m),e('div',{class:'message-content'},
+    (m.officialAuthor && !m.deleted ? officialAvatar(currentRoom()) : null) || avatar(m),e('div',{class:'message-content'},
       e('header',{},e('b',{class:'message-author'},m.name),owned?e('small',{class:'you'},'自分'):null,
         e('time',{datetime:new Date(m.at).toISOString()},formatTime(m.at)),
         m.edited && !m.deleted ? e('small',{},'編集済み'):null,m.pinned?e('span',{class:'message-pin',icon:'sparkles','aria-label':'アナウンス表示中'}):null),
@@ -1707,7 +1736,7 @@ function renderComposer(reset = false) {
     e('span',{},'引用 · '+quote.name+' · '+excerpt(quote.body,72)),
     iconButton('引用を外す','x',()=>{state.privateQuotes.delete(room.id);renderComposer();}));
   field.placeholder = room.kind==='room' ? '# '+room.title+' にメッセージを送る' : room.title+' さんにメッセージを送る';
-  $('room-scope').replaceChildren(e('span',{icon:room.kind==='room'?'hash':'lock'}),room.kind==='room'?'公開ルーム':'1対1の会話');
+  $('room-scope').replaceChildren(e('span',{icon:room.kind==='room'?'group3':'lock'}),room.kind==='room'?'公開ルーム':'DM');
   $('send').firstElementChild.textContent = status?.type==='edit' ? '保存' : '送信';
   $('send').disabled = state.sending.has(room.id);
   $('open-stickers').disabled = status?.type==='edit' || state.sending.has(room.id);
@@ -1760,7 +1789,10 @@ async function postMemberMessage(room,payload) {
 function openStickers() {
   const room=currentRoom();
   if (!room || room.businessMode==='broadcast') return;
-  openDialog('スタンプ',stickerPicker({defaultCharacter:findAnimal(state.me.avatar)?.id,onSend:async(stickerId,picker)=>{
+  openDialog('スタンプ',stickerPicker({defaultCharacter:findAnimal(state.me.avatar)?.id,preferences:{
+    load:()=>api('/api/sticker-preferences'),
+    favorite:(id,favorite)=>api('/api/sticker-preferences','PATCH',{id,favorite})
+  },onSend:async(stickerId,picker)=>{
     const status=state.modes.get(room.id);
     if (state.current!==room.id || currentRoom()?.businessMode==='broadcast' || status?.type==='edit' || state.sending.has(room.id)) {
       throw new Error('会話を開き直してからスタンプを送信してください。');
@@ -1850,8 +1882,11 @@ async function handleAttachments(files) {
 async function updateInbox() {
   const previousMode=currentRoom()?.businessMode;
   const previousReceipts=currentRoom()?.memberReceipts;
+  const previousProfile=currentRoom()?.businessProfile;
   state.inbox = await api('/api/inbox');
   renderNav();
+  const nextProfile=currentRoom()?.businessProfile;
+  if (previousProfile?.id!==nextProfile?.id || previousProfile?.revision!==nextProfile?.revision) renderHeader();
   if (currentRoom()?.businessMode!==previousMode) {
     menuFetchedAt=0;
     renderComposer();
@@ -2215,6 +2250,10 @@ $('create-room').onclick = createRoomDialog;
 $('global-search').onclick = searchDialog;
 $('account').onclick = call(accountDialog);
 $('show-nav').onclick = () => setNavOpen($('show-nav').getAttribute('aria-expanded')!=='true');
+$('drawer-scrim').onclick = () => {
+  if ($('desk').classList.contains('nav-open')) { setNavOpen(false); $('show-nav').focus(); }
+  else if (state.detailsOpen) closeDetails();
+};
 narrowChat.addEventListener('change',() => {
   if ($('desk').hidden) return;
   setNavOpen(!narrowChat.matches && localStorage.getItem('relay-nav-open')!=='0');

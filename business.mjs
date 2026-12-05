@@ -655,11 +655,11 @@ export function createBusiness({store,media,demo=false}={}) {
   }
 
   function decorateInbox(uid, rows) {
-    const official = new Map(store.all(`SELECT t.room AS id,coalesce(s.mode,'chat') AS mode,
+    const official = new Map(store.all(`SELECT t.room AS id,t.account,coalesce(s.mode,'chat') AS mode,
       coalesce(rs.visibility,'mutual')='mutual' AS member_receipts FROM operator_threads t
       LEFT JOIN business_settings s ON s.account=t.account
       LEFT JOIN business_read_settings rs ON rs.account=t.account WHERE t.member=?
-      UNION SELECT g.room AS id,coalesce(s.mode,'chat') AS mode,
+      UNION SELECT g.room AS id,g.account,coalesce(s.mode,'chat') AS mode,
       coalesce(rs.visibility,'mutual')='mutual' AS member_receipts FROM operator_groups g
       JOIN members m ON m.room=g.room AND m.uid=? LEFT JOIN business_settings s ON s.account=g.account
       LEFT JOIN business_read_settings rs ON rs.account=g.account`,uid,uid).map(row=>[row.id,row]));
@@ -667,6 +667,7 @@ export function createBusiness({store,media,demo=false}={}) {
       row.business = official.has(row.id);
       if (row.business) {
         const settings=official.get(row.id);
+        row.businessAccount=settings.account;
         row.businessMode=settings.mode;
         row.memberReceipts=!!settings.member_receipts;
       }

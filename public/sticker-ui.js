@@ -20,19 +20,34 @@ function japaneseSearch(value) {
   return value.normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g,letter=>String.fromCharCode(letter.charCodeAt(0)-96)).trim();
 }
 
-export function stickerPicker({defaultCharacter,onSend}) {
+export function stickerPicker({defaultCharacter,onSend,preferences}) {
   const character=e('select',{'aria-label':'キャラクター'},
     ...stickerCharacters.map(item=>e('option',{value:item.id},item.label)));
   if (stickerCharacters.some(item=>item.id===defaultCharacter)) character.value=defaultCharacter;
   const search=e('input',{type:'search',maxlength:48,placeholder:'例　おはよう、ありがとう','aria-label':'スタンプの言葉で検索'});
   const results=e('div',{class:'towa-sticker-grid','aria-label':'スタンプ一覧'});
   const information=e('p',{class:'towa-sticker-count',role:'status'});
-  const preview=e('div',{class:'towa-sticker-preview'});
+  const preview=button('',closePreview,{class:'towa-sticker-preview','aria-label':'拡大したスタンプから一覧に戻る'});
   const error=e('p',{class:'towa-sticker-error',role:'alert',hidden:true});
   const send=button('スタンプを送信',null,{class:'towa-sticker-send',disabled:true});
+  const close=button('',closePreview,{class:'towa-sticker-close',icon:'x','aria-label':'スタンプの確認を閉じる'});
+  const favorite=button('お気に入りに追加',saveFavorite,{class:'towa-sticker-favorite',disabled:true});
+  const confirmation=e('div',{class:'towa-sticker-overlay',hidden:true},
+    e('section',{class:'towa-sticker-confirm','aria-label':'選んだスタンプの確認'},close,preview,error,
+      e('div',{class:'towa-sticker-actions'},favorite,send)));
   let category='';
   let selected=null;
   let pending=false;
+  let saving=false;
+  let returningTo;
+  let view='all';
+  let saved;
+  let failed=false;
+  let refreshOnClose=false;
+  const tabs=[['all','すべて'],['favorite','お気に入り'],['recent','履歴']].map(([id,label])=>{
+    const control=button(label,()=>{view=id;render();},{class:'towa-sticker-tab','aria-pressed':String(id===view)});
+    return {id,control};
+  });
   const categories=[{id:'',label:'すべて'},...stickerCategories].map(item=>{
     const control=button(item.label,()=>{
       category=item.id;
@@ -42,49 +57,93 @@ export function stickerPicker({defaultCharacter,onSend}) {
   });
   const filter=e('div',{class:'towa-sticker-filters',role:'group','aria-label':'スタンプの種類'},
     ...categories.map(item=>item.control));
-  const root=e('section',{class:'towa-sticker-picker'},
-    e('div',{class:'towa-sticker-controls'},e('label',{},'キャラクター',character),e('label',{},'検索',search)),
-    filter,information,results,
-    e('div',{class:'towa-sticker-confirm'},preview,error,send));
+  const characterField=e('label',{},'キャラクター',character);
+  const browsing=e('div',{class:'towa-sticker-browsing'},
+    e('div',{class:'towa-sticker-tabs',role:'group','aria-label':'スタンプの切り替え'},...tabs.map(tab=>tab.control)),
+    e('div',{class:'towa-sticker-controls'},characterField,e('label',{},'検索',search)),filter,information,results);
+  const root=e('section',{class:'towa-sticker-picker'},browsing,confirmation);
 
-  function updateSelection() {
-    for (const choice of results.querySelectorAll('button')) {
-      choice.setAttribute('aria-pressed',String(choice.dataset.sticker===selected?.id));
-    }
-    preview.replaceChildren(selected
-      ? stickerArt(selected)
-      : e('span',{},'スタンプを選んで送信'));
-    send.disabled=pending || !selected;
+  function updateActions() {
+    const marked=!!selected && saved?.favorites.includes(selected.id);
+    favorite.textContent=marked?'お気に入りから外す':'お気に入りに追加';
+    favorite.disabled=!saved || saving || pending;
+    favorite.setAttribute('aria-pressed',String(!!marked));
+    send.disabled=pending;
+    close.disabled=pending;
+    preview.disabled=pending;
+  }
+
+  function openPreview(sticker) {
+    returningTo=document.activeElement;
+    selected=sticker;
+    preview.replaceChildren(stickerArt(sticker));
     error.hidden=true;
+    confirmation.hidden=false;
+    browsing.inert=true;
+    updateActions();
+    close.focus({preventScroll:true});
+  }
+
+  function closePreview() {
+    if (pending || confirmation.hidden) return;
+    const id=selected?.id;
+    const scroll=results.scrollTop;
+    confirmation.hidden=true;
+    browsing.inert=false;
+    selected=null;
+    if (refreshOnClose) {
+      refreshOnClose=false;
+      render();
+      results.scrollTop=scroll;
+    }
+    const tile=returningTo?.isConnected ? returningTo : [...results.querySelectorAll('button')].find(item=>item.dataset.sticker===id);
+    (tile || tabs.find(tab=>tab.id===view).control).focus({preventScroll:true});
+  }
+
+  async function saveFavorite() {
+    if (!selected || !saved || saving || pending) return;
+    const id=selected.id;
+    saving=true;
+    updateActions();
+    error.hidden=true;
+    try {
+      saved=await preferences.favorite(id,!saved.favorites.includes(id));
+      if (confirmation.hidden) render();
+      else refreshOnClose=view!=='all';
+    } catch (failure) {
+      if (selected?.id===id) {
+        error.textContent=failure.message || 'お気に入りを更新できませんでした。';
+        error.hidden=false;
+      }
+    } finally { saving=false;updateActions(); }
   }
 
   function render() {
     const term=japaneseSearch(search.value);
-    const choices=stickerScenes.filter(scene=>
-      (!category || scene.category===category) &&
-      (!term || japaneseSearch(scene.label+' '+scene.keywords).includes(term))
-    ).map(scene=>findSticker(character.value+':'+scene.id));
-    if (!choices.some(choice=>choice.id===selected?.id)) selected=null;
+    const all=view==='all';
+    const ids=all ? stickerScenes.filter(scene=>!category || scene.category===category).map(scene=>character.value+':'+scene.id)
+      : (view==='favorite' ? saved?.favorites : saved?.recent) || [];
+    const choices=ids.map(findSticker).filter(sticker=>sticker && (!term ||
+      japaneseSearch(sticker.scene.label+' '+sticker.scene.keywords+' '+sticker.character.label).includes(term)));
+    characterField.hidden=!all;
+    filter.hidden=!all;
+    for (const tab of tabs) tab.control.setAttribute('aria-pressed',String(tab.id===view));
     for (const item of categories) item.control.setAttribute('aria-pressed',String(item.id===category));
     results.replaceChildren(...choices.map(sticker=>e('button',{type:'button',class:'towa-sticker-choice',
-      'data-sticker':sticker.id,'aria-label':sticker.scene.label,'aria-pressed':'false',click:()=>{
-        if (pending) return;
-        selected=sticker;
-        updateSelection();
-      }},stickerArt(sticker))));
-    information.textContent=choices.length ? choices.length+'件' : '該当するスタンプがありません';
+      'data-sticker':sticker.id,'aria-label':all?sticker.scene.label:sticker.character.label+'・'+sticker.scene.label,
+      click:()=>openPreview(sticker)},stickerArt(sticker))));
+    information.textContent=choices.length ? choices.length+'件' : !all && !saved ?
+      (failed?'スタンプの設定を読み込めませんでした。':'読み込み中…') : term || all ? '該当するスタンプがありません' :
+      view==='favorite'?'お気に入りのスタンプはありません。':'まだ送信したスタンプはありません。';
     results.scrollTop=0;
-    updateSelection();
   }
 
   send.addEventListener('click',async()=>{
     if (!selected || pending) return;
     pending=true;
-    send.disabled=true;
-    const controls=[character,search,...categories.map(item=>item.control),...results.querySelectorAll('button')];
-    for (const control of controls) control.disabled=true;
+    updateActions();
     error.hidden=true;
-    root.setAttribute('aria-busy','true');
+    confirmation.setAttribute('aria-busy','true');
     try {
       await onSend(selected.id,root);
     } catch (failure) {
@@ -92,14 +151,24 @@ export function stickerPicker({defaultCharacter,onSend}) {
       error.hidden=false;
     } finally {
       pending=false;
-      send.disabled=!selected;
-      for (const control of controls) control.disabled=false;
-      root.removeAttribute('aria-busy');
+      updateActions();
+      confirmation.removeAttribute('aria-busy');
     }
   });
 
+  root.addEventListener('keydown',event=>{
+    if (event.key!=='Escape' || confirmation.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePreview();
+  });
   character.addEventListener('change',render);
   search.addEventListener('input',render);
   render();
+  preferences?.load().then(state=>{
+    saved=state;
+    if (view!=='all') render();
+    updateActions();
+  }).catch(()=>{failed=true;if(view!=='all')render();});
   return root;
 }

@@ -14,6 +14,8 @@ import { createLinkCards } from './link-cards.mjs';
 import { assertBusinessContent } from './business-workflow.mjs';
 import { createPrivateQuotes } from './private-quotes.mjs';
 import { createDeviceSessions } from './device-sessions.mjs';
+import { createStickerPreferences } from './sticker-preferences.mjs';
+import { createBusinessProfiles } from './business-profiles.mjs';
 import { findSticker, isReaction } from './public/stickers.js';
 
 const hour = 3_600_000;
@@ -96,6 +98,8 @@ export function createApi({
   const businessSettings = createBusinessSettings({store});
   const linkCards=createLinkCards({store});
   const privateQuotes=createPrivateQuotes(store);
+  const stickerPreferences=createStickerPreferences(store);
+  const businessProfiles=createBusinessProfiles(store);
   const requestedHooks = [businessSettings.extension,...(business?.extension ? [business.extension] : []),
     ...(extension ? [extension] : []), ...extensions].filter(Boolean);
   store.prepareIdentity();
@@ -112,7 +116,7 @@ export function createApi({
   const hooks = [roomAccess.extension,...requestedHooks,linkCards.extension,privateQuotes.extension];
   const operations = createOperations({store,baseUrl,demo,poll,bootstrapCode:operatorBootstrapCode,
     roomAccess,business,businessSettings,conversationAttachments,operatorArticles,siteOwnerInvites:siteOwner.businessInvites,
-    isBusinessPaused:siteOwner.isBusinessPaused});
+    isBusinessPaused:siteOwner.isBusinessPaused,stickerPreferences,businessProfiles});
   business?.setPauseGuard?.(siteOwner.isBusinessPaused);
   business?.setPublisher?.(publishMessages);
   const sms = createSmsAuth({store,settings:smsSettings,baseUrl,demo,poll});
@@ -176,7 +180,7 @@ export function createApi({
     }
     return decorated;
   }
-  async function postMessage(room,uid,data) {
+  async function postMessage(room,uid,data,stickerActor='member:'+uid) {
     const sticker = data.stickerId === undefined ? null : findSticker(data.stickerId);
     requireThat(data.stickerId === undefined || sticker,400,'スタンプを選び直してください。');
     const suppliedBody = text(data.body ?? '',4000,true);
@@ -206,7 +210,10 @@ export function createApi({
       requireThat(value || (attachments.length && prepared.size),400,'メッセージまたは添付ファイルを入力してください。');
       const {id:mid} = store.get('INSERT INTO messages(room,uid,body,at,reply) VALUES (?,?,?,?,?) RETURNING id',
         room,uid,value,Date.now(),reply);
-      if (sticker) store.run('INSERT INTO message_stickers(mid,sticker_id) VALUES (?,?)',mid,sticker.id);
+      if (sticker) {
+        store.run('INSERT INTO message_stickers(mid,sticker_id) VALUES (?,?)',mid,sticker.id);
+        stickerPreferences.record(stickerActor,sticker.id,mid);
+      }
       for (const item of hooks) if (item.recordPost) {
         callTransactional(item.recordPost,{store,room,uid,mid,body:value,prepared:prepared.get(item)});
       }
@@ -357,7 +364,7 @@ export function createApi({
     }
     if (path.startsWith('/api/manage/')) {
       return operations.route({path,url,method,req,res,input,requireThat,json,notify,cookie,cookieValue,throttle,
-        publishMessages,postMessage:(room,uid,value)=>postMessage(room,uid,typeof value==='string'?{body:value}:value)});
+        publishMessages,postMessage:(room,uid,value,actor)=>postMessage(room,uid,typeof value==='string'?{body:value}:value,actor)});
     }
     if (path.startsWith('/api/auth/sms/')) {
       if (await sms.route({path,method,req,res,input,json,requireThat,cookie,cookieValue,throttle,session,store,checkWorkspaceCode})) return;
@@ -525,6 +532,12 @@ export function createApi({
     const data = method === 'PATCH' || (method === 'POST' && !bodylessPost && (!roomJoin || hasJson)) ?
       await input(req) : null;
     requireThat(stillAuthorized(),401,'サインインしてください。');
+    if (path==='/api/sticker-preferences') {
+      const actor='member:'+uid;
+      if (method==='GET') return json(res,200,stickerPreferences.state(actor));
+      if (method==='PATCH') return json(res,200,stickerPreferences.favorite(actor,data,requireThat));
+      throw new Problem(405,'この操作には対応していません。');
+    }
     if (path==='/api/official-accounts' || path.startsWith('/api/official-accounts/')) {
       return operations.memberRoute({path,url,method,req,res,user,data,store,requireThat,json,notify,
         publishMessages,throttle,stillAuthorized});
@@ -558,6 +571,13 @@ export function createApi({
       if (path === '/api/inbox') {
         const rows = store.sidebar(uid);
         business?.decorateInbox?.(uid,rows);
+        const profiles=new Map();
+        for (const room of rows) {
+          const account=room.businessAccount;
+          if (!account || siteOwner.isBusinessPaused(account)) continue;
+          if (!profiles.has(account)) profiles.set(account,businessProfiles.get(account));
+          room.businessProfile=profiles.get(account);
+        }
         return json(res,200,rows);
       }
       if (path === '/api/discover') {

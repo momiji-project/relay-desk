@@ -28,6 +28,7 @@ const files = new Map([
   ['/owner.js',['owner.js','text/javascript']], ['/owner.css',['owner.css','text/css']],
   ['/manage.js',['manage.js','text/javascript']], ['/manage.css',['manage.css','text/css']],
   ['/business-ui.js',['business-ui.js','text/javascript']],
+  ['/business-profile.js',['business-profile.js','text/javascript']],
   ['/business-console.js',['business-console.js','text/javascript']],
   ['/menu-layouts.js',['menu-layouts.js','text/javascript']],
   ['/business.css',['business.css','text/css']],

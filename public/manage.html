@@ -52,6 +52,7 @@
       <div class="operator"><span id="operator-email"></span><button id="logout" type="button">ログアウト</button></div>
     </header>
     <div class="console-grid">
+      <button id="account-drawer-scrim" class="account-drawer-scrim" type="button" tabindex="-1" aria-label="運営アカウント一覧を閉じる" aria-hidden="true"></button>
       <aside id="account-rail" class="account-rail" aria-label="運営アカウント">
         <div class="rail-head"><div><p class="eyebrow">ACCOUNTS</p><h1>運営アカウント</h1></div><button id="new-account" class="square-button" type="button" aria-label="運営アカウントを追加">＋</button></div>
         <nav id="account-list" class="account-list" aria-label="運営アカウント一覧"></nav>
@@ -70,6 +71,7 @@
             <button type="button" data-view="members"><span>登録人数</span><b id="member-count">0</b></button>
             <button type="button" data-view="campaigns">配信</button>
             <button type="button" data-view="menu">リッチメニュー</button>
+            <button type="button" data-view="profile">公開プロフィール</button>
             <button type="button" data-view="settings">応答設定</button>
           </nav>
           <section id="content" class="content" aria-live="polite"></section>

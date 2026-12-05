@@ -30,15 +30,16 @@
       </div>
     </header>
     <div class="workspace">
+      <button type="button" id="drawer-scrim" class="drawer-scrim" tabindex="-1" aria-label="サイドパネルを閉じる" aria-hidden="true"></button>
       <aside class="sidebar" id="sidebar" aria-label="会話一覧">
         <div class="workspace-label"><span class="workspace-icon" data-icon="chat"></span><b>会話一覧</b></div>
         <nav class="nav-main" aria-label="ワークスペースの操作">
           <button type="button" id="explore"><span data-icon="compass"></span>公開ルームを探す</button>
         </nav>
         <nav class="nav-conversations" aria-label="会話">
-          <div class="nav-heading room-heading"><h2><span data-icon="hash"></span>グループ</h2><button type="button" class="icon" id="create-room" aria-label="公開ルームを作成" data-icon="plus"></button></div>
+          <div class="nav-heading room-heading"><h2><span data-icon="group3"></span>グループ</h2><button type="button" class="icon" id="create-room" aria-label="公開ルームを作成" data-icon="plus"></button></div>
           <div id="room-list" class="nav-list"></div>
-          <div class="nav-heading dm-heading"><h2><span data-icon="lock"></span>1対1</h2><button id="start-dm" type="button" class="icon" aria-label="ダイレクトメッセージを開始" data-icon="plus"></button></div>
+          <div class="nav-heading dm-heading"><h2><span data-icon="lock"></span>DM</h2><button id="start-dm" type="button" class="icon" aria-label="ダイレクトメッセージを開始" data-icon="plus"></button></div>
           <div id="dm-list" class="nav-list"></div>
         </nav>
         <footer class="sidebar-foot"><button id="workspace-settings" type="button" aria-haspopup="dialog" aria-controls="dialog"><span data-icon="settings"></span>設定</button></footer>

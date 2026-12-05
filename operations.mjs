@@ -80,7 +80,7 @@ function cleanPassword(value,requireThat) {
 
 export function createOperations({
   store,baseUrl,demo=false,poll=false,bootstrapCode='',roomAccess,rooms=roomAccess,business,businessSettings,
-  conversationAttachments,operatorArticles,siteOwnerInvites,isBusinessPaused=()=>false
+  conversationAttachments,operatorArticles,siteOwnerInvites,isBusinessPaused=()=>false,stickerPreferences,businessProfiles
 }={}) {
   prepare(store);
   const workflow=createBusinessWorkflow({store});
@@ -352,6 +352,18 @@ export function createOperations({
 
     const operator=operatorFor(req);
     requireThat(operator,401,'運営画面へログインしてください。');
+    if(path==='/api/manage/sticker-preferences') {
+      requireThat(stickerPreferences,503,'スタンプ設定は準備中です。');
+      const actor='operator:'+operator.id;
+      if(method==='GET') json(res,200,stickerPreferences.state(actor));
+      else if(method==='PATCH') {
+        throttle('operator-sticker:'+operator.id,90);
+        const data=await input(req);
+        currentAgain(req,operator.id,requireThat);
+        json(res,200,stickerPreferences.favorite(actor,data,requireThat));
+      } else requireThat(false,405,'この操作には対応していません。');
+      return true;
+    }
     if(path==='/api/manage/accounts'&&method==='GET') {
       const accounts=store.all('SELECT account FROM operator_memberships WHERE operator=? ORDER BY account',operator.id)
         .map(row=>accountSummary(row.account,operator.id));
@@ -388,6 +400,27 @@ export function createOperations({
         return true;
       }
       requireThat(false,404,'指定された操作は見つかりません。');
+    }
+    const publicProfile=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/profile$/);
+    if(publicProfile) {
+      const account=publicProfile[1];
+      const scope=requireMembership(account,operator.id,requireThat);
+      requireThat(businessProfiles,503,'公開プロフィールは準備中です。');
+      if(method==='GET') {
+        json(res,200,{profile:businessProfiles.get(account)});
+        return true;
+      }
+      requireThat(method==='PATCH',405,'この操作には対応していません。');
+      requireThat(elevated.has(scope.role),403,'この操作を行う権限がありません。');
+      const data=await input(req);
+      currentAgain(req,operator.id,requireThat);
+      requireThat(elevated.has(requireMembership(account,operator.id,requireThat).role),403,'この操作を行う権限がありません。');
+      const profile=businessProfiles.update(account,data,requireThat);
+      const affected=store.all(`SELECT room FROM operator_threads WHERE account=?
+        UNION SELECT room FROM operator_groups WHERE account=? LIMIT 250`,account,account);
+      for(const {room} of affected) notify(room,scope.shadow_uid);
+      json(res,200,{profile});
+      return true;
     }
     const articleMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/groups\/([\w-]{1,64})\/articles(?:\/([0-9a-f-]{36}))?$/);
     if(articleMatch) {
@@ -583,7 +616,7 @@ export function createOperations({
         ...(data.attachments===undefined?{}:{attachments:data.attachments}),
         ...(data.request===undefined?{}:{request:data.request}),
         ...(quote?{quote}:{})
-      });
+      },'operator:'+operator.id);
       currentAgain(req,operator.id,requireThat);
       conversation(account,target,operator.id,requireThat);
       const saved=store.get(`SELECT m.body,m.at,sticker.sticker_id AS stickerId FROM messages m
@@ -628,6 +661,18 @@ export function createOperations({
     const database=store;
     if(path==='/api/official-accounts'&&method==='GET') {
       json(res,200,{accounts:database.all('SELECT id,name FROM operator_accounts ORDER BY created,name')});
+      return true;
+    }
+    const publicProfile=path.match(/^\/api\/official-accounts\/([\w-]{1,64})\/profile$/);
+    if(publicProfile && method==='GET') {
+      const account=publicProfile[1];
+      const known=database.get(`SELECT 1 FROM operator_threads WHERE account=? AND member=?
+        UNION SELECT 1 FROM operator_groups g JOIN members m ON m.room=g.room
+        WHERE g.account=? AND m.uid=? LIMIT 1`,account,user.id,account,user.id);
+      requireThat(known && !isBusinessPaused(account),404,'公開プロフィールが見つかりません。');
+      const profile=businessProfiles?.get(account);
+      requireThat(profile,404,'公開プロフィールが見つかりません。');
+      json(res,200,{profile});
       return true;
     }
     const match=path.match(/^\/api\/official-accounts\/([\w-]{1,64})\/contact$/);
