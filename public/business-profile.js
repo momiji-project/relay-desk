@@ -54,8 +54,11 @@ function avatarSelect(selected) {
 }
 
 function labelled(label,control,hint) {
-  return e('label',{class:'business-profile-field'},e('span',{},label),control,
-    hint ? e('small',{},hint) : null);
+  const id='business-profile-field-'+(++profileHeadingSequence);
+  control.setAttribute('aria-labelledby',id);
+  if (hint) control.setAttribute('aria-describedby',id+'-hint');
+  return e('label',{class:'business-profile-field'},e('span',{id},label),control,
+    hint ? e('small',{id:id+'-hint'},hint) : null);
 }
 
 export function businessProfileEditor(profile={},options={}) {
@@ -125,6 +128,6 @@ export function businessProfileEditor(profile={},options={}) {
   draw();
   return e('section',{class:'business-profile-editor',role:'region','aria-labelledby':titleId},
     e('header',{class:'business-profile-editor-head'},e('h2',{id:titleId},'利用者に表示するプロフィール'),
-      e('p',{},'公開名・アイコン・紹介文・公式サイトだけが利用者に公開されます。')),
+      e('p',{},'公開名・アイコン・紹介文・公式サイト・TowaNote登録日が利用者に表示されます。')),
     preview,form);
 }

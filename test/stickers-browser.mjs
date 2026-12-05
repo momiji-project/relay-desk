@@ -113,9 +113,24 @@ try {
   await field(mobilePicker,'スタンプの言葉で検索').fill('承知');
   await button(mobilePicker,'承知しました').tap();
   await assertRenderedSticker(mobilePicker.locator('.towa-sticker-preview .towa-sticker'),'mouse:understood',4,90);
+  assert.equal(await mobilePicker.getByRole('button',{name:'閉じる',exact:true}).count(),0);
   assert.equal(await button(mobilePicker,'スタンプを送信').isEnabled(),true);
   await button(mobilePicker,'スタンプの確認を閉じる').tap();
   assert.equal(await button(mobilePicker,'スタンプを送信').isVisible(),false);
+  await button(mobilePicker,'承知しました').tap();
+  await button(mobilePicker,'お気に入りに追加').tap();
+  await button(mobilePicker,'お気に入りから外す').waitFor();
+  await button(mobilePicker,'スタンプの確認を閉じる').tap();
+  await button(mobilePicker,'お気に入り').tap();
+  const savedChoice=mobilePicker.locator('.towa-sticker-choice[data-sticker="mouse:understood"]');
+  await savedChoice.tap();
+  await reader.waitForFunction(()=>{
+    const card=document.querySelector('.towa-sticker-confirm').getBoundingClientRect();
+    const confirm=document.querySelector('.towa-sticker-send').getBoundingClientRect();
+    return card.height>0 && card.bottom<=innerHeight && confirm.bottom<=innerHeight;
+  });
+  await button(mobilePicker,'拡大したスタンプから一覧に戻る').tap();
+  await savedChoice.waitFor();
   await mobilePicker.getByRole('button',{name:'閉じる',exact:true}).tap();
 
   await pickSticker(author,'mouse:morning','おはよう',3);

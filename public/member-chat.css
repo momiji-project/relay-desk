@@ -785,6 +785,8 @@
     transition:opacity 210ms ease;
   }
   #desk.member-chat .drawer-scrim.active { opacity:1; pointer-events:auto; }
+  #desk.member-chat:not(.nav-open) .drawer-scrim { bottom:126px; }
+  #desk.member-chat:not(.nav-open) .composer-area { z-index:10; }
 
   /* Compact details stop above the composer and scroll independently. */
   #desk.member-chat #details {

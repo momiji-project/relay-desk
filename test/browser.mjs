@@ -527,7 +527,8 @@ try {
   await compact.getByRole('dialog').getByRole('button',{name:'田中 直樹',exact:true}).click();
   await compact.getByRole('heading',{name:'田中 直樹',level:1}).waitFor();
   assert.equal(await compact.locator('#conversation').getAttribute('data-conversation-kind'),'dm');
-  assert.equal(await compactSidebar.isVisible(),false);
+  assert.equal(await compactSidebar.getAttribute('inert'),'');
+  await compactSidebar.waitFor({state:'hidden'});
   await compactComposer.fill('1対1での送信を確認');
   await compact.getByRole('button',{name:'送信',exact:true}).click();
   await compact.locator('.message.own .message-bubble').getByText('1対1での送信を確認',{exact:true}).waitFor();

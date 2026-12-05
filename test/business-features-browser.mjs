@@ -16,6 +16,8 @@ const writer='秋山 玲奈';
 const workUrl=origin+prefix;
 const message=page=>page.locator('#composer-text');
 const testerUrl='https://example.test/work';
+const profileWebsite='https://example.test/official';
+const profileDescription='TowaNoteの公式サポート窓口です。';
 
 async function enter(page,name=writer) {
   await page.goto(workUrl);
@@ -45,6 +47,13 @@ try {
   await manager.locator('#auth-form').getByLabel('パスワード',{exact:true}).fill('0000');
   await button(manager,'ログイン').click();
   await manager.locator('#account-list').getByRole('button',{name:/TowaNote 公式/}).click();
+  await button(manager,'公開プロフィール').click();
+  await field(manager,'紹介文').fill(profileDescription);
+  await field(manager,'公式サイト').fill(profileWebsite);
+  await manager.getByRole('region',{name:'利用者側の表示プレビュー'}).getByText(profileDescription).waitFor();
+  await button(manager,'公開プロフィールを保存').click();
+  await manager.getByRole('form',{name:'利用者に表示するプロフィール'}).getByText('公開プロフィールを保存しました。',{exact:true}).waitFor();
+  await manager.locator('[data-view=groups]').click();
   await button(manager,'グループを作成').click();
   await field(dialog(manager),'グループ名').fill(roomName);
   await dialog(manager).getByRole('radio',{name:/パスワード付き/}).check();
@@ -61,6 +70,15 @@ try {
   await field(dialog(member),'ルームのパスワード').fill('browser-fixture-only');
   await button(dialog(member),'参加する').click();
   await heading(member,roomName).waitFor();
+  const header=member.locator('#conversation-head');
+  await header.locator('.conversation-title-line').getByText('グループ',{exact:true}).waitFor();
+  assert.equal(await header.locator('.room-symbol svg').count(),1);
+  await button(header,'TowaNote 公式の公式プロフィール').click();
+  const profileLink=dialog(member).getByRole('link',{name:'公式サイトを開く'});
+  await profileLink.waitFor();
+  assert.equal(await profileLink.getAttribute('href'),profileWebsite);
+  await dialog(member).getByText(profileDescription,{exact:true}).waitFor();
+  await button(dialog(member),'閉じる').click();
   await openProfile(member);
   await dialog(member).getByRole('checkbox',{name:/既読を共有する/}).check();
   await button(dialog(member),'プロフィールを保存').click();
@@ -105,6 +123,10 @@ try {
   await button(dialog(member),'非公開で個別相談').click();
   await button(dialog(member),'個別チャットへ').click();
   await heading(member,'TowaNote 公式').waitFor();
+  await header.locator('.conversation-title-line').getByText('DM',{exact:true}).waitFor();
+  await button(header,'TowaNote 公式の公式プロフィール').click();
+  await dialog(member).getByText(profileDescription,{exact:true}).waitFor();
+  await button(dialog(member),'閉じる').click();
   await member.getByText(/引用 · .*example\.test/).waitFor();
   await member.waitForFunction(()=>document.activeElement?.id==='composer-text');
   await sendMember(member,'リンクの件を非公開で相談します');
@@ -173,7 +195,7 @@ try {
   assert.equal((await (await otherDevice.request.get(workUrl+'/api/session')).json()).me,null);
   assert.equal((await (await member.request.get(workUrl+'/api/session')).json()).me.name,writer);
   await mobile.close();
-  console.log('Business workflow: search, link library, quote both directions, priority, internal status, read privacy, word scopes and device isolation passed.');
+  console.log('Business workflow: published profile, group and DM badges, search, link library, quote both directions, priority, internal status, read privacy, word scopes and device isolation passed.');
 } finally {
   await browser.close();
   await local?.stop();

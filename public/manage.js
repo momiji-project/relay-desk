@@ -332,7 +332,6 @@ async function renderBusinessProfile(revision){
         if(listed)listed.name=value.name;
         renderDetailCounts(state.detail);
         renderAccounts();
-        toast('公開プロフィールを保存しました。');
       }
     }));
   } catch(error) {

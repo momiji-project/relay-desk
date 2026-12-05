@@ -7,6 +7,7 @@ const safeAssets = new Set([
   '/avatars.js',
   '/attachment-formats.js',
   '/attachment-preview.js',
+  '/business-profile.js',
   '/attachment-preview.css',
   '/stickers.js',
   '/sticker-ui.js',

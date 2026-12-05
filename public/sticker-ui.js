@@ -73,8 +73,8 @@ export function stickerPicker({defaultCharacter,onSend,preferences}) {
     preview.disabled=pending;
   }
 
-  function openPreview(sticker) {
-    returningTo=document.activeElement;
+  function openPreview(sticker,tile) {
+    returningTo=tile;
     selected=sticker;
     preview.replaceChildren(stickerArt(sticker));
     error.hidden=true;
@@ -131,7 +131,7 @@ export function stickerPicker({defaultCharacter,onSend,preferences}) {
     for (const item of categories) item.control.setAttribute('aria-pressed',String(item.id===category));
     results.replaceChildren(...choices.map(sticker=>e('button',{type:'button',class:'towa-sticker-choice',
       'data-sticker':sticker.id,'aria-label':all?sticker.scene.label:sticker.character.label+'・'+sticker.scene.label,
-      click:()=>openPreview(sticker)},stickerArt(sticker))));
+      click:event=>openPreview(sticker,event.currentTarget)},stickerArt(sticker))));
     information.textContent=choices.length ? choices.length+'件' : !all && !saved ?
       (failed?'スタンプの設定を読み込めませんでした。':'読み込み中…') : term || all ? '該当するスタンプがありません' :
       view==='favorite'?'お気に入りのスタンプはありません。':'まだ送信したスタンプはありません。';

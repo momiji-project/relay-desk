@@ -642,12 +642,16 @@ function renderHeader() {
     setDetailsOpen(!state.detailsOpen);
     if (state.detailsOpen) $('details').querySelector('.detail-close')?.focus();
   },{class:'icon outlined detail-trigger','aria-controls':'details','aria-expanded':String(state.detailsOpen)});
-  const wasFocused = document.activeElement===trigger;
-  $('conversation-head').replaceChildren(room.kind==='dm' ? officialAvatar(room) || headingSymbol(room,true) : headingSymbol(room,true),
+  const header=$('conversation-head');
+  const wasFocused=document.activeElement;
+  const profileFocused=wasFocused===header.querySelector('.official-profile-trigger');
+  const profileTrigger=officialAvatar(room);
+  header.replaceChildren(room.kind==='dm' ? profileTrigger || headingSymbol(room,true) : headingSymbol(room,true),
     e('div',{class:'conversation-titles conversation-title-line'},e('h1',{},room.title),
       e('span',{class:'conversation-kind',icon:room.kind==='dm'?'lock':null},kind)),
-    e('div',{class:'header-actions'},room.kind==='room'?officialAvatar(room):null,trigger));
-  if (wasFocused) trigger.focus();
+    e('div',{class:'header-actions'},room.kind==='room'?profileTrigger:null,trigger));
+  if (wasFocused===trigger) trigger.focus();
+  if (profileFocused) (profileTrigger || trigger).focus({preventScroll:true});
 }
 
 function renderAnnouncement() {
