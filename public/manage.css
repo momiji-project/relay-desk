@@ -88,6 +88,11 @@ dialog{width:min(500px,calc(100% - 24px));max-height:calc(100dvh - 34px);padding
 .business-upload-chip>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .business-upload-chip button { width:22px; height:22px; flex:none; color:#536256; border-radius:6px; }
 .business-attachment-note { min-height:13px; margin:4px 1px 0; color:var(--quiet); font-size:9px; }
+.business-message-actions { display:flex; flex-wrap:wrap; gap:4px 8px; margin-top:5px; }
+.message.official .business-message-actions { justify-content:flex-end; }
+.business-message-actions .secondary-button { min-height:36px; }
+.message .business-reply-source { width:fit-content; max-width:100%; margin-bottom:5px; text-align:left; }
+.business-reply-source:disabled { opacity:.75; cursor:default; }
 .business-reply-actions { flex-wrap:wrap; justify-content:flex-end; align-self:end; }
 .business-attach { min-height:34px; }
 

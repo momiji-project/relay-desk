@@ -16,6 +16,7 @@ import { createPrivateQuotes } from './private-quotes.mjs';
 import { createDeviceSessions } from './device-sessions.mjs';
 import { createStickerPreferences } from './sticker-preferences.mjs';
 import { createBusinessProfiles } from './business-profiles.mjs';
+import { createSupportContact } from './support-contact.mjs';
 import { findSticker, isReaction } from './public/stickers.js';
 
 const hour = 3_600_000;
@@ -100,6 +101,7 @@ export function createApi({
   const privateQuotes=createPrivateQuotes(store);
   const stickerPreferences=createStickerPreferences(store);
   const businessProfiles=createBusinessProfiles(store);
+  const supportContact=createSupportContact({store,recipient:siteOwnerEmail,sendMail,demo});
   const requestedHooks = [businessSettings.extension,...(business?.extension ? [business.extension] : []),
     ...(extension ? [extension] : []), ...extensions].filter(Boolean);
   store.prepareIdentity();
@@ -379,6 +381,15 @@ export function createApi({
     const tokenHash=identity(token)?hash(token):null;
     const user = tokenHash ? userFor(tokenHash) : null;
     if (user) deviceSessions.touched({uid:user.id,tokenHash,req});
+    if (path==='/api/support/contact') {
+      const authorizedInput=async request=>{
+        const body=await input(request);
+        requireThat(!!user && userFor(tokenHash)?.id===user.id,401,'サインインしてください。');
+        return body;
+      };
+      if (await supportContact.route({path,method,user,req,res,input:authorizedInput,json,requireThat})) return;
+      throw new Problem(405,'この操作には対応していません。');
+    }
     if (path === '/api/session' && method === 'GET') {
       const me = user ? {id:user.id,provider:user.provider,...publicProfile(user)} : null;
       return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,

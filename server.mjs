@@ -22,6 +22,8 @@ const files = new Map([
   ['/attachment-preview.css',['attachment-preview.css','text/css']],
   ['/stickers.js',['stickers.js','text/javascript']],
   ['/sticker-ui.js',['sticker-ui.js','text/javascript']],
+  ['/emoji-picker.js',['emoji-picker.js','text/javascript']],
+  ['/emoji-picker.css',['emoji-picker.css','text/css']],
   ['/sticker.css',['sticker.css','text/css']],
   ['/manifest.webmanifest',['manifest.webmanifest','application/manifest+json']],
   ['/sw.js',['sw.js','text/javascript']],

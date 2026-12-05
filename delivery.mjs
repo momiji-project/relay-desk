@@ -20,7 +20,9 @@ export function makeMailer({apiKey,from,fetchImpl=fetch} = {}) {
     });
     if (!response.ok) {
       await response.body?.cancel().catch(()=>{});
-      throw new Error('メール送信サービスが応答しませんでした。');
+      const error=new Error('メール送信サービスが応答しませんでした。');
+      error.confirmedNotSent=response.status>=400 && response.status<500 && ![408,409].includes(response.status);
+      throw error;
     }
   };
 }

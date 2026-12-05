@@ -89,6 +89,36 @@ try {
   await field(manager,'会話の重要度').selectOption('5');
   await button(manager,'会話設定を保存').click();
   await manager.getByText('会話設定を保存しました。',{exact:true}).waitFor();
+
+  await message(member).fill('前・後');
+  await message(member).evaluate(node=>node.setSelectionRange(1,2));
+  await button(member,'絵文字を挿入').click();
+  const emoji=member.getByRole('dialog',{name:'絵文字を挿入'});
+  assert.equal(await emoji.locator('.towa-emoji-choice').count(),140);
+  await field(emoji,'絵文字を検索').fill('おめでとう');
+  await button(emoji,'拍手').click();
+  assert.equal(await message(member).inputValue(),'前👏後');
+  await button(member,'送信').click();
+  const original=manager.getByRole('article').filter({hasText:'前👏後'});
+  await button(original,'引用して返信').click();
+  await manager.getByText(writer+' さんに返信',{exact:true}).waitFor();
+  await field(manager,'返信メッセージ').fill('引用付き Business 返信');
+  await button(manager,'絵文字を挿入').click();
+  await field(dialog(manager),'絵文字を検索').fill('にっこり笑顔');
+  await button(dialog(manager),'にっこり笑顔').click();
+  assert.equal(await field(manager,'返信メッセージ').inputValue(),'引用付き Business 返信😀');
+  await button(manager,'送信').click();
+  const response=member.getByRole('article').filter({hasText:'引用付き Business 返信😀'});
+  await response.getByText('前👏後',{exact:true}).waitFor();
+  await response.getByRole('button',{name:writer+'さんの返信元へ移動'}).click();
+  await member.locator('article.highlight').getByText('前👏後',{exact:true}).waitFor();
+  await response.click({button:'right'});
+  await button(dialog(member),'返信').click();
+  await sendMember(member,'利用者からの引用付き返信');
+  const memberReply=manager.getByRole('article').filter({hasText:'利用者からの引用付き返信'});
+  await memberReply.getByRole('button',{name:'TowaNote 公式さんの返信元へ移動'}).click();
+  await manager.locator('.message.highlighted').getByText('引用付き Business 返信😀',{exact:true}).waitFor();
+
   await sendOperator(manager,testerUrl);
   await member.locator('.chat-article-card').filter({hasText:'example.test'}).waitFor();
   await button(member,'会話の詳細').click();

@@ -173,21 +173,25 @@ export function createOperations({
       return {...row,official:!!row.official,...(quote?{quote}:{})};
     });
   }
-  function rowsFor(room,shadow,around) {
-    if(!around) return messageRows(store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official,
+  function conversationMessages(condition, order, values) {
+    const rows=store.all(`SELECT m.id,m.body,m.at,m.reply,u.name,m.uid=? AS official,
+      quotedAuthor.name AS reply_name,
+      CASE WHEN ref.deleted IS NULL AND ref.id IS NOT NULL
+        THEN coalesce(nullif(substr(ref.body,1,120),''),'添付ファイル') END AS reply_body,
       sticker.sticker_id AS stickerId
       FROM messages m JOIN users u ON u.id=m.uid
       LEFT JOIN message_stickers sticker ON sticker.mid=m.id
-      WHERE m.room=? AND m.deleted IS NULL ORDER BY m.id DESC LIMIT 100`,shadow,room).reverse());
-    const before=store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official,sticker.sticker_id AS stickerId
-      FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN message_stickers sticker ON sticker.mid=m.id
-      WHERE m.room=? AND m.deleted IS NULL AND m.id<=?
-      ORDER BY m.id DESC LIMIT 30`,shadow,room,around).reverse();
-    const after=store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official,sticker.sticker_id AS stickerId
-      FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN message_stickers sticker ON sticker.mid=m.id
-      WHERE m.room=? AND m.deleted IS NULL AND m.id>?
-      ORDER BY m.id LIMIT 30`,shadow,room,around);
-    return messageRows([...before,...after]);
+      LEFT JOIN messages ref ON ref.id=m.reply AND ref.room=m.room
+      LEFT JOIN users quotedAuthor ON quotedAuthor.id=ref.uid
+      WHERE m.room=? AND m.deleted IS NULL ${condition}
+      ORDER BY ${order}`,...values);
+    return messageRows(rows);
+  }
+  function rowsFor(room,shadow,around) {
+    if(!around) return conversationMessages('','m.id DESC LIMIT 100',[shadow,room]).reverse();
+    const before=conversationMessages('AND m.id<=?','m.id DESC LIMIT 30',[shadow,room,around]).reverse();
+    const after=conversationMessages('AND m.id>?','m.id LIMIT 30',[shadow,room,around]);
+    return [...before,...after];
   }
   function currentAgain(req,expected,requireThat) {
     const current=operatorFor(req);
@@ -622,15 +626,13 @@ export function createOperations({
         ...(sticker?{stickerId:sticker.id}:{body}),
         ...(data.attachments===undefined?{}:{attachments:data.attachments}),
         ...(data.request===undefined?{}:{request:data.request}),
+        ...(data.reply===undefined?{}:{reply:data.reply}),
         ...(quote?{quote}:{})
       },'operator:'+operator.id);
       currentAgain(req,operator.id,requireThat);
       conversation(account,target,operator.id,requireThat);
-      const saved=store.get(`SELECT m.body,m.at,sticker.sticker_id AS stickerId FROM messages m
-        LEFT JOIN message_stickers sticker ON sticker.mid=m.id WHERE m.id=? AND m.room=?`,sent.id,target);
-      requireThat(saved,404,'送信したメッセージを確認できませんでした。');
-      const message={id:sent.id,body:saved.body,...(saved.stickerId?{stickerId:saved.stickerId}:{}),at:saved.at,name:member.name,
-        official:true,quote:readPrivateQuote(store,sent.id)};
+      const [message]=conversationMessages('AND m.id=?','m.id',[targetRoom.shadow_uid,target,sent.id]);
+      requireThat(message,404,'送信したメッセージを確認できませんでした。');
       conversationAttachments?.decorateRows(target,[message],targetRoom.shadow_uid);
       json(res,sent.created===false?200:201,{message});
       return true;

@@ -2,7 +2,8 @@ import { $, e, icon, button, iconButton, avatar, excerpt, formatDate, formatTime
 import { businessCard, memberBusinessMenu } from './business-ui.js';
 import { businessProfileCard } from './business-profile.js';
 import { avatarImageSize, defaultAvatar, findAnimal, isCustomAvatar, otherAvatars, zodiacAvatars } from './avatars.js';
-import { findReaction, findSticker, legacyReactions, mascotReactions } from './stickers.js';
+import { findReaction, findSticker, mascotReactions } from './stickers.js';
+import { emojiPicker, insertEmoji } from './emoji-picker.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, canonicalAttachmentType, attachmentFormatMessage } from './attachment-formats.js';
 import { attachmentMediaCard, generateAttachmentPreview, storeAttachmentPreview } from './attachment-preview.js';
@@ -1738,7 +1739,7 @@ function renderComposer(reset = false) {
   $('compose-mode').hidden = !status && !quote;
   $('compose-mode').replaceChildren();
   if (status) $('compose-mode').append(e('span',{icon:status.type==='edit'?'edit':'reply'}),
-    e('span',{},status.type==='edit'?'メッセージを編集中':status.message.name+' さんに返信 · '+excerpt(status.message.body,54)),
+    e('span',{},status.type==='edit'?'メッセージを編集中':status.message.name+' さんに返信 · '+excerpt(status.message.body || status.message.attachments?.[0]?.name || '添付ファイル',54)),
     iconButton('キャンセル','x',() => cancelMode(room.id)));
   else if (quote) $('compose-mode').append(e('span',{icon:'lock'}),
     e('span',{},'引用 · '+quote.name+' · '+excerpt(quote.body,72)),
@@ -2240,6 +2241,39 @@ async function devicesDialog() {
     if(list.isConnected) list.replaceChildren(e('p',{class:'form-error',role:'alert'},error.message));
   }
 }
+function supportContactDialog() {
+  const categories=[['general','使い方'],['account','アカウント・ログイン'],['billing','料金・請求'],['bug','不具合'],
+    ['safety','安全性・通報に関する相談'],['other','その他']];
+  const category=e('select',{id:'support-category'},...categories.map(([id,name])=>e('option',{value:id},name)));
+  const body=e('textarea',{id:'support-body',rows:6,required:true,maxlength:2000,spellcheck:true});
+  const feedback=e('p',{class:'form-error',role:'alert',hidden:true});
+  const submit=e('button',{type:'submit',class:'button primary'},'運営に送信');
+  const form=e('form',{class:'stack'},e('p',{class:'form-copy'},'アカウントの名前や登録メールアドレスは添えずに、入力した内容を運営へ届けます。'),
+    e('label',{for:category.id},'お問い合わせの種類'),category,e('label',{for:body.id},'お問い合わせ内容'),body,
+    feedback,e('div',{class:'form-actions'},submit));
+  let pending;
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if (submit.disabled) return;
+    const text=body.value.trim();
+    if (!text) { body.focus(); return; }
+    if (pending?.category!==category.value || pending?.body!==text) {
+      pending={category:category.value,body:text,idempotencyKey:crypto.randomUUID()};
+    }
+    submit.disabled=category.disabled=body.disabled=true;
+    feedback.hidden=true;
+    try {
+      const result=await api('/api/support/contact','POST',pending);
+      if (!form.isConnected) return;
+      openDialog('お問い合わせ',e('p',{role:'status'},result.simulated?
+        '体験版でお問い合わせの操作を確認しました。':'お問い合わせを受け付けました。'),settingsBack());
+    } catch (error) {
+      if (form.isConnected) { feedback.textContent=error.message; feedback.hidden=false; }
+    } finally { submit.disabled=category.disabled=body.disabled=false; }
+  };
+  openDialog('運営へのお問い合わせ',settingsBack(),form);
+  category.focus();
+}
 function workspaceSettings() {
   const setting = (id,title,description,svg,onClick) => e('button',{type:'button',id,class:'settings-item',click:onClick},
     e('span',{class:'settings-icon',icon:svg}),
@@ -2249,7 +2283,8 @@ function workspaceSettings() {
     setting('profile-settings','プロフィールと通知','ニックネームや通知方法を変更する','user',call(accountDialog)),
     setting('device-settings','ログイン中の端末','ログインの確認と端末ごとのログアウト','lock',call(devicesDialog)),
     setting('theme-settings','テーマを変更',activeTheme.name,'palette',themeDialog),
-    setting('official-contact','お問い合わせ','運営にメッセージを送る','chat',call(showContact)),
+    setting('official-contact','Businessへのお問い合わせ','公式窓口でチャットする','chat',call(showContact)),
+    setting('support-contact','運営へのお問い合わせ','フォームでTowaNoteの運営に送る','help',supportContactDialog),
     setting('help','使い方','チャットの基本操作を見る','help',showHelp)));
 }
 $('workspace-settings').onclick = workspaceSettings;
@@ -2276,13 +2311,16 @@ $('attachment-input').addEventListener('change',call(async event=>{await handleA
 $('open-stickers').append(reactionArt(findReaction('towa-wave')));
 $('open-stickers').onclick = openStickers;
 $('emoji').onclick = () => {
-  openDialog('絵文字を挿入',e('div',{class:'action-grid'},...legacyReactions.map(emoji => button(emoji,() => {
+  const room=state.current;
+  const field=$('composer-text');
+  const start=field.selectionStart;
+  const end=field.selectionEnd;
+  openDialog('絵文字を挿入',emojiPicker({onSelect:emoji=>{
+    if (state.current!==room || field.readOnly) { closeDialog(); return; }
+    if (!insertEmoji(field,emoji,start,end)) { toast('メッセージは4000文字以内で入力してください。'); return; }
     closeDialog();
-    const field = $('composer-text');
-    field.setRangeText(emoji,field.selectionStart,field.selectionEnd,'end');
-    remember();
     field.focus();
-  },{class:'button reaction pick'}))));
+  }}));
 };
 function showHelp() {
   openDialog('TowaNoteの使い方',settingsBack(),

@@ -11,6 +11,8 @@ const safeAssets = new Set([
   '/attachment-preview.css',
   '/stickers.js',
   '/sticker-ui.js',
+  '/emoji-picker.js',
+  '/emoji-picker.css',
   '/sticker.css',
   '/style.css',
   '/member-chat.css',

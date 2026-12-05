@@ -1,6 +1,7 @@
 import { showBusinessConsole } from './business-console.js';
 import { businessProfileEditor } from './business-profile.js';
 import { findReaction, findSticker } from './stickers.js';
+import { emojiPicker, insertEmoji } from './emoji-picker.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, attachmentFormatMessage, canonicalAttachmentType } from './attachment-formats.js';
 import { attachmentMediaCard, generateAttachmentPreview, storeAttachmentPreview } from './attachment-preview.js';
@@ -621,6 +622,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
   let rows=[];
   let revision=0;
   let quote=initialQuote;
+  let reply;
   let showingHistory=false;
   let mode='chat';
   let renderedMode='chat';
@@ -682,14 +684,25 @@ async function openThread(thread,kind='thread',initialQuote=null){
   function renderCard(row){
     const canConsult=kind==='group' && !row.official && mode==='chat';
     const sticker=findSticker(row.stickerId);
+    const source=row.reply ? el('button',{type:'button',class:'private-quote business-reply-source',disabled:!row.reply_body,
+      'aria-label':row.reply_body ? row.reply_name+'さんの返信元へ移動' : '返信元は表示できません',
+      click:()=>showMessage(row.reply)},tx('b',row.reply_name || '返信元'),tx('span',row.reply_body || '削除されました')):null;
+    const actions=mode==='chat' ? el('div',{class:'business-message-actions'},
+      el('button',{type:'button',class:'secondary-button',click:()=>{
+        if(sending || !isCurrent() || mode!=='chat')return;
+        reply=row;
+        reflectQuote();
+        body.focus();
+      }},'引用して返信'),
+      canConsult?el('button',{type:'button',class:'secondary-button',click:()=>consult(row)},'非公開で個別相談'):null):null;
     const card=el('article',{class:'message'+(row.official?' official':''),id:'business-mid-'+row.id,tabindex:'-1'},
       tx('div',row.name+' · '+time.format(row.at),{class:'message-meta'}),
-      row.quote ? el('blockquote',{class:'private-quote'},tx('b',row.quote.name || 'グループからの引用'),tx('span',row.quote.body)) : null,
+      source,row.quote ? el('blockquote',{class:'private-quote'},tx('b',row.quote.name || 'グループからの引用'),tx('span',row.quote.body)) : null,
       sticker ? stickerArt(sticker) : row.body ? tx('p',row.body) : null,
       row.attachments?.length ? attachmentCards(row.attachments) : null,
       row.receipt?.count?tx('small','既読 '+row.receipt.count+'人',{class:'business-receipt',
         title:row.receipt.people?.map(person=>person.name).join('、') || ''}):null,
-      canConsult?el('button',{type:'button',class:'secondary-button',click:()=>consult(row)},'非公開で個別相談'):null);
+      actions);
     if(canConsult){
       let hold,point;
       const interactive=target=>target.closest('button,a,video,audio,input,select,textarea');
@@ -760,9 +773,19 @@ async function openThread(thread,kind='thread',initialQuote=null){
   const stickers=el('button',{type:'button',class:'secondary-button towa-sticker-open','aria-label':'スタンプを開く',
     'aria-haspopup':'dialog',title:'スタンプ',click:openStickers},reactionArt(findReaction('towa-wave')));
   const attach=el('button',{type:'button',class:'secondary-button business-attach',click:()=>fileInput.click()},'添付');
+  const emojiButton=el('button',{type:'button',class:'secondary-button','aria-label':'絵文字を挿入','aria-haspopup':'dialog',click:()=>{
+    const start=body.selectionStart;
+    const end=body.selectionEnd;
+    openDialog('絵文字を挿入',emojiPicker({onSelect:emoji=>{
+      if (!isCurrent() || sending || mode!=='chat') { closeDialog(); return; }
+      if (!insertEmoji(body,emoji,start,end)) { toast('メッセージは4000文字以内で入力してください。'); return; }
+      closeDialog();
+      body.focus();
+    }}));
+  }},'絵文字');
   const send=el('button',{type:'submit',class:'primary-button'},'送信');
   const form=el('form',{class:'reply-form'},el('div',{class:'business-compose-fields'},uploadPreview,body,attachmentNote),
-    el('div',{class:'business-reply-actions'},attach,stickers,send),fileInput);
+    el('div',{class:'business-reply-actions'},attach,emojiButton,stickers,send),fileInput);
   const quoted=el('div',{'aria-live':'polite'});
   const note=tx('p','配信専用モードです。メッセージは「配信」から送信できます。',{class:'business-feed-note'});
   function renderUploads(message=''){
@@ -780,6 +803,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
     attach.disabled=!attachmentsEnabled||uploading||sending||mode==='broadcast'||uploads.length>=3;
     attach.title=attachmentsEnabled?'画像・動画・文書を添付':'添付の接続準備中です';
     stickers.disabled=uploading||sending||uploads.length>0||mode==='broadcast';
+    emojiButton.disabled=uploading||sending||mode==='broadcast';
     send.disabled=uploading||sending||mode==='broadcast'||(!body.value.trim()&&!uploads.length);
   }
   function reflectMode(next){
@@ -795,8 +819,37 @@ async function openThread(thread,kind='thread',initialQuote=null){
     reflectMode(data.mode);
   }
   function reflectQuote(){
-    quoted.replaceChildren(quote?el('div',{class:'private-quote'},tx('b','グループからの引用 · '+quote.name),tx('span',quote.body),
-      el('button',{type:'button',class:'secondary-button',click:()=>{quote=null;reflectQuote();body.focus();}},'引用を外す')):null);
+    const references=[];
+    if(reply) references.push(el('div',{class:'private-quote'},
+      tx('b',reply.name+' さんに返信'),tx('span',(reply.body || reply.attachments?.[0]?.name || '添付ファイル').slice(0,120)),
+      el('button',{type:'button',class:'secondary-button',click:()=>{
+        if(sending)return;
+        reply=null;reflectQuote();body.focus();
+      }},'返信を取り消す')));
+    if(quote) references.push(el('div',{class:'private-quote'},tx('b','グループからの引用 · '+quote.name),tx('span',quote.body),
+      el('button',{type:'button',class:'secondary-button',click:()=>{
+        if(sending)return;
+        quote=null;reflectQuote();body.focus();
+      }},'引用を外す')));
+    quoted.replaceChildren(...references);
+  }
+  async function showMessage(id) {
+    const current=++revision;
+    try{
+      if(!rows.some(row=>row.id===id)){
+        const next=await api(path+'?around='+id);
+        if(!isCurrent() || revision!==current)return;
+        showingHistory=true;
+        reflectConversation(next);
+        renderRows(next.rows);
+        latest.hidden=false;
+      }
+      closeDialog();
+      const target=$('business-mid-'+id);
+      target?.classList.add('highlighted');
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:'center'});
+    }catch(error){if(isCurrent())toast(error.message);}
   }
   function search(){
     const query=el('input',{type:'search','aria-label':'会話内の検索キーワード',maxlength:120,required:true});
@@ -810,22 +863,8 @@ async function openThread(thread,kind='thread',initialQuote=null){
       try{
         const matches=await api(path+'/search?'+new URLSearchParams({q:term}));
         if(!isCurrent()) return;
-        result.replaceChildren(...matches.map(row=>el('button',{type:'button',class:'secondary-button',click:async()=>{
-          try{
-            const next=await api(path+'?around='+row.id);
-            if(!isCurrent()) return;
-            revision++;
-            showingHistory=true;
-            reflectConversation(next);
-            renderRows(next.rows);
-            latest.hidden=false;
-            closeDialog();
-            const target=$('business-mid-'+row.id);
-            target?.classList.add('highlighted');
-            target?.focus({preventScroll:true});
-            target?.scrollIntoView({block:'center'});
-          }catch(error){if(isCurrent())toast(error.message);}
-        }},row.name+' · '+time.format(row.at)+' · '+(row.body||row.attachments?.[0]?.name||'添付ファイル').slice(0,160))));
+        result.replaceChildren(...matches.map(row=>el('button',{type:'button',class:'secondary-button',click:()=>showMessage(row.id)},
+          row.name+' · '+time.format(row.at)+' · '+(row.body||row.attachments?.[0]?.name||'添付ファイル').slice(0,160))));
         if(!matches.length) result.append(tx('p','一致するメッセージはありません。'));
       }catch(error){if(isCurrent())result.replaceChildren(tx('p',error.message,{class:'error-message'}));}
       finally{busy(form,false);}
@@ -849,7 +888,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
   let sending=false;
   async function postReply(value) {
     if (!isCurrent() || mode==='broadcast' || sending) throw new Error('会話を開き直してから送信してください。');
-    const payload={...value,quote:quote?{room:quote.room,mid:quote.mid}:undefined};
+    const payload={...value,reply:reply?.id,quote:quote?{room:quote.room,mid:quote.mid}:undefined};
     let generatedRequest=false;
     if(!payload.request){
       const fingerprint=JSON.stringify(payload);
@@ -872,6 +911,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
       if(!showingHistory && !rows.some(row=>row.id===message.id))renderRows([...rows,message]);
       messages.scrollTop=messages.scrollHeight;
       quote=null;
+      reply=null;
       reflectQuote();
       return true;
     }finally{
@@ -888,8 +928,9 @@ async function openThread(thread,kind='thread',initialQuote=null){
       favorite:(id,favorite)=>api('/sticker-preferences','PATCH',{id,favorite})
     },onSend:async(stickerId,picker)=>{
       const quoteId=quote ? quote.room+':'+quote.mid : null;
-      if (pendingSticker?.stickerId!==stickerId || pendingSticker.quoteId!==quoteId) {
-        pendingSticker={stickerId,quoteId,request:crypto.randomUUID()};
+      const replyId=reply?.id;
+      if (pendingSticker?.stickerId!==stickerId || pendingSticker.quoteId!==quoteId || pendingSticker.replyId!==replyId) {
+        pendingSticker={stickerId,quoteId,replyId,request:crypto.randomUUID()};
       }
       const {request}=pendingSticker;
       if(!await postReply({stickerId,request}))return;

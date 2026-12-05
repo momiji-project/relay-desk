@@ -1,0 +1,117 @@
+.towa-emoji-picker {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  color: #263528;
+}
+
+.towa-emoji-toolbar { display: grid; gap: 8px; }
+
+.towa-emoji-search {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 12px;
+  border: 1px solid #bac7b5;
+  border-radius: 11px;
+  background: #fff;
+  color: #263528;
+  font: inherit;
+}
+
+.towa-emoji-categories {
+  display: flex;
+  gap: 6px;
+  padding: 1px 1px 5px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.towa-emoji-category {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 6px 11px;
+  border: 1px solid #c6d0c1;
+  border-radius: 999px;
+  background: #f7f9f3;
+  color: #38513a;
+  font: inherit;
+  font-size: .82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.towa-emoji-category[aria-pressed="true"] {
+  border-color: #3e5d40;
+  background: #3e5d40;
+  color: #fff;
+}
+
+.towa-emoji-summary {
+  margin: 0;
+  color: #607261;
+  font-size: .78rem;
+}
+
+.towa-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill,minmax(44px,1fr));
+  gap: 5px;
+  max-height: min(52dvh,420px);
+  padding: 3px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.towa-emoji-choice {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  font-size: 1.55rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, transform .14s ease;
+}
+
+.towa-emoji-choice:hover {
+  border-color: #cbd5c5;
+  background: #edf2e8;
+  transform: translateY(-1px);
+}
+
+.towa-emoji-search:focus-visible,
+.towa-emoji-category:focus-visible,
+.towa-emoji-choice:focus-visible {
+  outline: 3px solid #afc89f;
+  outline-offset: 2px;
+  border-color: #385b3b;
+}
+
+.towa-emoji-empty {
+  margin: 8px 0;
+  padding: 16px;
+  border-radius: 10px;
+  background: #f2f5ee;
+  color: #617063;
+  text-align: center;
+  font-size: .86rem;
+}
+
+@media (max-width: 600px) {
+  .towa-emoji-grid {
+    grid-template-columns: repeat(auto-fill,minmax(40px,1fr));
+    max-height: 46dvh;
+  }
+  .towa-emoji-choice { font-size: 1.45rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .towa-emoji-choice { transition: none; }
+}

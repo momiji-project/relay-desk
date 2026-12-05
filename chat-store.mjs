@@ -206,7 +206,8 @@ export class ChatStore {
     const results = this.all(`SELECT m.id,m.room,m.uid,m.body,m.at,m.edited,m.deleted,m.reply,
       sticker.sticker_id AS stickerId,
       u.name,u.avatar,u.provider='official' AS officialAuthor,p.name AS reply_name,p.avatar AS reply_avatar,
-      CASE WHEN ref.deleted IS NULL THEN substr(ref.body,1,120) END AS reply_body,
+      CASE WHEN ref.deleted IS NULL AND ref.id IS NOT NULL
+        THEN coalesce(nullif(substr(ref.body,1,120),''),'添付ファイル') END AS reply_body,
       EXISTS(SELECT 1 FROM pins WHERE room=m.room AND mid=m.id) AS pinned
       FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN messages ref ON m.reply=ref.id AND ref.room=m.room
       LEFT JOIN message_stickers sticker ON sticker.mid=m.id
