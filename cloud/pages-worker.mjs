@@ -49,6 +49,10 @@ export default { async fetch(request,env) {
     if (!env.DEMO_SIGNING_KEY) return localError(503,'公開体験版は準備中です。');
     return env.ASSETS.fetch(new Request(new URL('/',url),request));
   }
+  if (url.pathname === '/demo/manage' || url.pathname === '/demo/manage/') {
+    if (!env.DEMO_SIGNING_KEY) return localError(503,'公開体験版は準備中です。');
+    return env.ASSETS.fetch(new Request(new URL('/manage',url),request));
+  }
   const isDemo = url.pathname.startsWith('/demo/api/');
   if (!isDemo && !url.pathname.startsWith('/api/') && !url.pathname.startsWith('/auth/')) {
     return env.ASSETS.fetch(request);

@@ -1,77 +1,81 @@
-# Relay Desk
+# TowaNote
 
-Google または LINE でサインインする、業務向けの日本語チャットです。参加者が見つけて入れる公開ルームと、当事者2人だけが履歴を閲覧できるダイレクトメッセージを備えています。
+TowaNoteは、読者とクリエイターがニックネームで交流する日本語のコミュニティチャットです。公開ルームと、当事者だけに表示される1対1の会話を備えています。
 
-## 体験版を開く
+## Web版とインストール
 
-この Mac で動作中の場合は [Relay Desk を開く](http://localhost:4318/) を選び、体験アカウントを選んでください。ZIPから初めて起動する場合は展開して、フォルダ内の `体験版を起動.command` を開きます。初回はNode.js 22.16以降と依存パッケージを取得するためのインターネット接続が必要です。
+[TowaNote](https://relay-desk-6zn.pages.dev/) · [公開体験版](https://relay-desk-6zn.pages.dev/demo)
 
-ターミナルで起動する場合は、展開したフォルダで次を実行します。
+ブラウザーの「インストール」または「ホーム画面に追加」を使います。iPhone・iPadではSafariの共有メニューからホーム画面に追加します。ホーム画面から起動し、アプリの設定で端末通知を選ぶと、対応端末では通知の許可を求められます。 [WebKitの端末通知要件](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+
+ローカルで試す場合はNode.js 22.16以降で起動します。
 
 ```sh
 npm ci
 npm run demo
 ```
 
-ブラウザで [http://localhost:4318/](http://localhost:4318/) を開きます。別のブラウザまたはシークレットウィンドウで別の体験アカウントを選ぶと、送受信を同時に確認できます。終了は起動したターミナルで Ctrl+C です。4318番が使用中の場合は `npm run demo -- 4319` で変更できます。体験版のデータは `data/demo/` に保存します。
+[http://localhost:4318/](http://localhost:4318/) を開き、体験アカウントを選びます。ローカルの体験用添付はローカルの `data/demo/attachments/` を使います。
 
-## 主な機能
+## 会話と共有
 
-| 領域 | 機能 |
-| --- | --- |
-| 公開ルーム | ルーム作成、説明文、検索、参加・退出、参加者一覧、管理者による投稿削除と固定 |
-| 1対1の会話 | メンバー検索、重複しない会話作成、当事者のみに限定した履歴、固定 |
-| メッセージ | 即時更新、引用返信、編集・削除、絵文字リアクション、履歴ページ送り、古いメッセージへの移動 |
-| 整理 | 未読件数、お気に入り、未読バッジのミュート、横断検索、個人用の保存済み一覧 |
-| 入力 | 同一タブでの下書き復元、表示名の変更、デスクトップのキーボード操作、モバイルのタッチ操作 |
+- 実名の代わりに、利用者が決めたニックネームと8種から選ぶプロフィールアイコンを使います。
+- 公開ルームとダイレクトメッセージは別の一覧です。1対1の参加者以外には、その会話の存在、履歴、共有物は表示されません。
+- 左右のパネルは開閉できます。右側には概要、共有、作品、ノート、タスクがあります。ノートは本人用です。タスクは会話で共有します。
+- メッセージを長押しするか、その他の操作を開くと、返信・リアクションなどを選べます。公開ルームのアナウンスは管理者が固定します。
+- メンションは会話の参加者を指定します。既読共有は設定から選べます。公開ルームでは既読共有者が3人以上の場合のみ人数を表示し、DMでは双方の同意以後の投稿を対象にします。
+- PCは Enter で送信、Shift+Enter で改行、Cmd/Ctrl+K でメッセージ検索できます。
 
-PCでは Enter で送信、Shift+Enter で改行、Cmd/Ctrl+K で検索します。タッチ端末では送信ボタンを使用します。ミュートは会話一覧の未読バッジに適用されます。
+## 招待と運営画面
 
-## Google・LINEのサインイン設定
+- 公開ルームの管理者は、招待URLと同じURLを入れたQRコードを共有できます。登録済みのニックネームで参加します。パスワード付きルームでは参加時にルーム専用のパスワードを入力します。招待URLの再発行で以前のURLは失効します。参加方法の変更後も在籍済みのメンバーは引き続きアクセスできます。
+- 運営者は `/manage` から専用アカウントでログインします。最初の運営者はWorkerシークレット `OPERATOR_BOOTSTRAP_CODE` の初期登録コードを使い、次の担当者には対象の運営アカウントから期限付きの登録コードを発行します。公開体験版の運営画面は `/demo/manage` です。
+- 運営画面では、権限のある公式アカウントを切り替え、登録人数、管理するグループ、公式窓口への問い合わせを確認できます。登録人数は、対象のグループに参加中か、その窓口に問い合わせた一般ユーザーを重複なく集計します。
+- 一般ユーザーは「運営に問い合わせる」から窓口を選びます。問い合わせはその運営アカウントの担当者が確認できます。一般ユーザー同士のDMは当事者の画面に表示されます。
+- ロック付きルームでは、本番Workerの `ROOM_PASSWORD_KEY` に長いランダムな値を設定します。この鍵はデプロイをまたいで維持します。
 
-`.env.example` を `.env` にコピーし、利用する認証サービスのクライアントIDとシークレットをサーバー側で設定します。
+## 作品案内
 
-| サービス | サーバーの設定 | 登録するコールバック |
+公開ルームの管理者が、タイトルと外部販売ページのHTTPSリンクを登録・撤回できます。既定の許可先は `codoc.jp` と `www.codoc.jp` です。別サービスへ移行するときはWorkerの `SUBSCRIPTION_HOSTS` に対象ホスト名を登録し、案内リンクを差し替えます。体験版には支払や購読登録を伴わないサンプルページがあります。
+
+実際の作品と掲載先は、利用サービスの規約に沿って運用してください。codocのクリエイター向け規約には、成人・性的表現と該当サイトへのリンクに関する禁止事項があります。個別の記事の掲載可否はcodocの判断です。 [codoc 利用規約](https://codoc.jp/ja/docs/termsofuse)
+
+## 認証を有効にする
+
+| サービス | Workerの設定 | コールバック |
 | --- | --- | --- |
-| Google | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | `BASE_URL/auth/google/callback` |
-| LINE Login | `LINE_CLIENT_ID` / `LINE_CLIENT_SECRET` | `BASE_URL/auth/line/callback` |
+| Google | `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | `/auth/google/callback` |
+| LINE Login | `LINE_CLIENT_ID`、`LINE_CLIENT_SECRET`、`LINE_LOGIN_ALLOWED=true` | `/auth/line/callback` |
 
-表の `BASE_URL` を通信先のオリジンに置き換え、認証サービスに同一のURLを登録します。Google は Web アプリケーション用 OAuth クライアントを作成し、テスト公開中の場合は利用者をテストユーザーに追加します。LINE は LINE Login チャネルのチャネルIDとチャネルシークレットを使い、開発中のチャネルで試す場合は対象アカウントに権限を付与します。登録画面の詳細は各サービスの公式手順に従ってください。 [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [LINE Login のWeb連携](https://developers.line.biz/ja/docs/line-login/integrate-line-login/)
+公開用のコールバックには、Pages本番URLを先頭に付けて登録します。Google CloudのGoogle Auth Platformでウェブアプリ用OAuthクライアントを作り、LINE DevelopersでWeb用のLINE Loginチャネルを作ります。Googleの要求範囲は `openid email`、LINEは `openid` です。初回サインイン後に表示用のニックネームを選びます。招待制の環境ではWorkerの `WORKSPACE_ACCESS_CODE` を設定します。 [Google Auth Platform](https://support.google.com/cloud/answer/15544987?hl=en) · [LINE Login Web連携](https://developers.line.biz/ja/docs/line-login/integrate-line-login/)
 
-```sh
-npm ci --omit=dev
-npm start
-```
+LINEのユーザー識別子は、LINEで友だち検索に使うIDとは別です。公式アカウントによる通知は、ログインと別の連携です。公式アカウントからのプッシュには友だち追加などの条件や利用規約が適用されます。 [LINEユーザー識別子](https://developers.line.biz/ja/faq/) · [LINE Messaging API](https://developers.line.biz/ja/reference/messaging-api/#send-push-message) · [LINE Loginボタンのガイドライン](https://terms2.line.me/LINE_Developers_Guidelines_for_Login_Button)
 
-- 社内向けに共有する場合は、既存のHTTPSリバースプロキシから `HOST`/`PORT` に転送します。送信先の `Host` は `BASE_URL` と一致させ、`/api/events` の応答をプロキシでバッファリングしない設定にしてください。
-- このパイロットは1サーバープロセス・1ワークスペース構成です。招待制にする場合は `WORKSPACE_ACCESS_CODE` に十分長い参加コードを設定します。ログインと本人識別には認証サービスのユーザー識別子を使います。
-- 投稿は `DATA_DIR` のSQLiteに保存します。認証モード用のデータベースと体験版用のデータベースは別々に管理します。
-- クライアント認証情報の登録と実アカウントでのログインは、この提出時点では未実施です。外部ログインを模したアプリ内のコールバック処理と、公式サービス向けの認可URL生成を検証しています。
+## 添付先とLark Base
 
-## 検証
+会話、履歴の検索、未読や設定、添付の参照情報はCloudflareのSQLite Durable Objectで管理します。ファイル本体はユーザーが指定したLark Baseの添付列に置きます。共有タブはCloudflare上の参照情報を先に表示し、必要なファイルだけを取得します。取得のたびにTowaNoteが参加権限を確認します。
+
+専用Baseにテーブルを1つ用意し、テキスト列の `添付ID` と、添付ファイル列の `ファイル` を設定します。Lark Driveの専用フォルダは不要です。本番Workerには、利用者が指定したLarkアプリとBaseを `LARK_ATTACHMENT_APP_ID`、`LARK_ATTACHMENT_APP_SECRET`、`LARK_ATTACHMENT_BASE_ID`、`LARK_ATTACHMENT_TABLE_ID` で設定します。列名を変えた場合は `LARK_ATTACHMENT_ID_FIELD` と `LARK_ATTACHMENT_FILE_FIELD` を指定します。アプリは指定Baseへの添付アップロード、レコードの作成・取得・削除に必要な権限だけを持たせます。公開体験版に設定済みのLarkアカウントを共有することはありません。
+
+試験版の添付は1ファイル20 MBまでです。画像、MP4・WebM、PDFとテキストを扱います。Larkの設定がそろうまでは本番の添付操作を無効にします。Lark Baseの添付は、その組織のDocsストレージ上限の対象です。 [Lark Baseの添付フィールド](https://www.larksuite.com/hc/en-US/articles/360048488232-use-attachment-fields-in-base)
+
+## 端末通知・登録メール・継続連絡
+
+- 1対1の新着と自分宛てのメンションは、端末、メール、オフから通知方法を選べます。端末通知にはWorkerの `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT` を使います。
+- 確認メールと新着メールは、送信元を確認したメール配信設定 `RESEND_API_KEY`、`RESEND_FROM` と、十分長い `CONTACT_CODE_KEY` がある環境で動作します。メール通知は確認済みの宛先への明示設定が必要です。
+- 障害時連絡と作品案内は別の任意登録です。通知や登録メールに会話本文・投稿者名は含めません。
+- 障害時にアプリが使えなくても対応できるよう、必要な場合は、事前に同意済み連絡先だけを暗号化して退避できます。Workerの `RECOVERY_EXPORT_KEY` を明示的に設定すると、`scripts/contact-backup.mjs` を実行できます。暗号化パスフレーズは `RELAY_BACKUP_PASSPHRASE` で指定し、退避ファイルと別に保管します。
+- 連絡先を移行する場合は何を希望したかと撤回を引き継ぎます。配信サービス側でも解除ができる状態を作り、障害連絡の同意だけで作品案内を送ることは避けます。 [個人情報保護委員会のガイドライン](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/) · [消費者庁のメール広告案内](https://www.no-trouble.caa.go.jp/spam/about.html)
+
+## ビルド・検証
 
 ```sh
 npm ci
 npm test
 npm run test:browser
-```
-
-ブラウザ検証にはGoogle Chromeを使用します。4回の評価記録は [REVIEW.md](REVIEW.md) を参照できます。
-
-## Cloudflare Pagesで公開する
-
-Cloudflare Pagesの静的配信とPages Functionsを使用します。会話はSQLite付きDurable Objectに保存します。CloudflareのFreeプランで利用できる構成です。ホスト版は表示中のタブで約8秒ごとに更新を確認します。
-
-1. Cloudflareの対象アカウントを選び、`cloud/wrangler.worker.jsonc` を指定してワークスペース用Workerをデプロイします。
-2. 同じアカウントでPagesプロジェクトを作成します。ファイル内のプロジェクト名とWorker名はクラウド側とそろえてください。
-3. Pages側にランダムな `DEMO_SIGNING_KEY` をシークレットとして設定すると、`/demo` を利用できます。サンプル環境はブラウザごとに独立し、有効時間は1時間です。
-4. 静的アセットをビルドし、Pagesへデプロイします。
-
-```sh
-npm ci
-npx wrangler deploy --config cloud/wrangler.worker.jsonc
 node scripts/pages-build.mjs
+npx wrangler deploy --config cloud/wrangler.worker.jsonc
 npx wrangler pages deploy .pages-build --project-name relay-desk --branch main
 ```
 
-本番サインインを有効にする場合は、Google・LINEの認証情報をワークスペース用Workerのシークレットに設定します。コールバックはPagesの公開URLの `/auth/google/callback` と `/auth/line/callback` を登録します。招待制にする場合はWorkerの `WORKSPACE_ACCESS_CODE` を設定してください。
+CloudflareはPagesとSQLite付きDurable Objectを使います。Worker側はPagesからの内部呼び出しで公開用APIを処理します。Cloudflareの無料プランで利用可能な機能で構成し、利用上限は対象アカウントの利用状況に従います。

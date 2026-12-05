@@ -1,15 +1,23 @@
 {
   "name": "relay-desk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.16" },
+  "engines": {
+    "node": ">=22.16"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
     "demo": "node scripts/demo.mjs",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser.mjs"
   },
-  "dependencies": { "openid-client": "6.8.4" },
-  "devDependencies": { "playwright": "1.59.1" }
+  "dependencies": {
+    "openid-client": "6.8.4",
+    "qrcode": "1.5.4",
+    "web-push": "4.0.0"
+  },
+  "devDependencies": {
+    "playwright": "1.59.1"
+  }
 }

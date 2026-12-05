@@ -1,5 +1,8 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { makeProviders } from './providers.mjs';
+import { avatarKeys } from './chat-store.mjs';
+import { createOperations } from './operations.mjs';
+import { createRoomAccess } from './room-access.mjs';
 
 const hour = 3_600_000;
 const maxId = Number.MAX_SAFE_INTEGER;
@@ -16,6 +19,8 @@ function requireThat(condition, status, message) {
 const secret = () => randomBytes(32).toString('base64url');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const identity = value => typeof value === 'string' && /^[\w-]{1,64}$/.test(value);
+const avatarSet = new Set(avatarKeys);
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function text(value, max, optional = false) {
   requireThat(typeof value === 'string',400,'入力内容を確認してください。');
   const cleaned = value.trim();
@@ -28,6 +33,17 @@ function idNumber(value, optional = false) {
   requireThat((typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&
     Number.isSafeInteger(Number(value)) && Number(value) > 0, 400, '指定された項目を確認してください。');
   return Number(value);
+}
+function idList(value, field, max) {
+  if (value === undefined) return [];
+  requireThat(Array.isArray(value) && value.length <= max && value.every(identity),400,`${field}を確認してください。`);
+  requireThat(new Set(value).size === value.length,400,`${field}を確認してください。`);
+  return value;
+}
+function emailAddress(value) {
+  const cleaned = text(value,254).toLowerCase();
+  requireThat(emailPattern.test(cleaned),400,'メールアドレスを確認してください。');
+  return cleaned;
 }
 async function input(req) {
   requireThat(req.headers['content-type']?.split(';', 1)[0] === 'application/json',415,'JSONを送信してください。');
@@ -52,7 +68,9 @@ const cookieValue = (req, name) => (req.headers.cookie || '').split(';').map(v =
   .find(v => v.startsWith(name + '='))?.slice(name.length + 1) || '';
 
 export function createApi({
-  store, baseUrl, demo = false, poll = false, workspaceCode = '', settings = {}, providers = makeProviders(settings)
+  store, baseUrl, demo = false, poll = false, workspaceCode = '', settings = {},
+  providers = makeProviders(settings), sendMail, contactCodeKey = secret(), operatorBootstrapCode = '',
+  roomPasswordKey, extension, extensions = []
 }) {
   const base = new URL(baseUrl);
   const loopback = new Set(['127.0.0.1','localhost','[::1]']);
@@ -63,8 +81,17 @@ export function createApi({
   const local = base.protocol === 'http:';
   const sessionCookie = demo && poll ? '__Host-relay_demo' : local ? 'relay_sid' : '__Host-relay_sid';
   const bindingCookie = local ? 'relay_login' : '__Host-relay_login';
+  const requestedHooks = [...(extension ? [extension] : []), ...extensions].filter(Boolean);
+  store.prepareIdentity();
   if (demo) store.seed();
-  const audience = demo ? "provider='demo'" : "provider<>'demo'";
+  if (demo && !roomPasswordKey) {
+    store.run("INSERT OR IGNORE INTO metadata VALUES ('demo_room_key',?)",secret());
+    roomPasswordKey = store.get("SELECT value FROM metadata WHERE key='demo_room_key'").value;
+  }
+  const roomAccess = createRoomAccess({store,baseUrl,roomPasswordKey,publicDemo:demo && poll});
+  const hooks = [roomAccess.extension,...requestedHooks];
+  const operations = createOperations({store,baseUrl,demo,poll,bootstrapCode:operatorBootstrapCode,roomAccess});
+  const audience = demo ? "provider='demo'" : "provider IN ('google','line')";
   const listeners = new Set();
   const attempts = new Map();
 
@@ -72,8 +99,92 @@ export function createApi({
     res.appendHeader('Set-Cookie', `${name}=${value}; Max-Age=${age}; Path=/; HttpOnly; SameSite=Lax${local ? '' : '; Secure'}`);
   }
   function userFor(tokenHash) {
-    return store.get(`SELECT u.id,u.name,u.color,u.provider,s.expires FROM sessions s JOIN users u ON u.id=s.uid
+    return store.get(`SELECT u.id,u.name,u.avatar,u.share_reads,u.share_reads_since,u.profile_authored,u.provider,s.expires
+      FROM sessions s JOIN users u ON u.id=s.uid
       WHERE s.hash=? AND s.expires>? AND ${audience}`, tokenHash, Date.now());
+  }
+  const publicProfile = user => ({
+    name:user.name, avatar:user.avatar, shareReads:!!user.share_reads, needsProfile:!user.profile_authored
+  });
+  function contactFor(uid) {
+    const contact = store.get('SELECT email,verified_at,outage,updates FROM user_contacts WHERE uid=?',uid);
+    const pending = store.get('SELECT email FROM contact_verifications WHERE uid=? AND expires>?',uid,Date.now());
+    return {
+      email:contact?.email || '', verified:!!contact?.verified_at,
+      outage:!!contact?.outage, updates:!!contact?.updates,
+      pendingEmail:pending?.email || '',deliveryAvailable:typeof sendMail === 'function'
+    };
+  }
+  function saveVerifiedContact(uid,email) {
+    const now = Date.now();
+    store.transaction(() => {
+      store.run(`INSERT INTO user_contacts(uid,email,verified_at,outage,outage_at,updates,updates_at,updated)
+        VALUES (?,?,?,0,NULL,0,NULL,?)
+        ON CONFLICT(uid) DO UPDATE SET email=excluded.email,verified_at=excluded.verified_at,
+        outage=0,outage_at=NULL,updates=0,updates_at=NULL,updated=excluded.updated
+        WHERE user_contacts.email<>excluded.email OR user_contacts.verified_at IS NULL`,uid,email,now,now);
+      store.run('DELETE FROM contact_verifications WHERE uid=?',uid);
+    });
+  }
+  const codeDigest = (code,salt) => createHmac('sha256',contactCodeKey).update(salt).update(code).digest();
+  function callTransactional(hook, args) {
+    const result = hook?.(args);
+    requireThat(!result || typeof result.then !== 'function',500,'拡張処理を完了できませんでした。');
+    return result;
+  }
+  async function decorateMessages(room, uid, result) {
+    let decorated = result;
+    for (const item of hooks) {
+      const next = await item.decorate?.({store,room,uid,result:decorated});
+      if (next !== undefined) decorated = next;
+    }
+    return decorated;
+  }
+  async function postMessage(room,uid,data) {
+    const value = text(data.body ?? '',4000,true);
+    const attachments = idList(data.attachments,'添付ファイル',12);
+    const mentions = idList(data.mentions,'メンション',50);
+    const reply = idNumber(data.reply,true);
+    const request = data.request;
+    requireThat(request === undefined || (typeof request === 'string' && /^[a-f0-9-]{36}$/.test(request)),
+      400,'送信番号を確認してください。');
+    const postData = {...data,body:value,attachments,mentions};
+    const sent = store.transaction(() => {
+      const previous = request && store.get('SELECT mid FROM sends WHERE room=? AND uid=? AND request=?',room,uid,request);
+      if (previous) return {id:previous.mid,created:false};
+      if (reply) requireThat(store.get('SELECT 1 FROM messages WHERE room=? AND id=? AND deleted IS NULL',room,reply),
+        400,'返信元のメッセージが表示できません。');
+      const prepared = new Map();
+      for (const item of hooks) if (item.preparePost) {
+        prepared.set(item,callTransactional(item.preparePost,{store,room,uid,data:postData,requireThat}));
+      }
+      requireThat((!attachments.length && !mentions.length) || prepared.size,
+        400,'添付またはメンションは現在利用できません。');
+      requireThat(value || (attachments.length && prepared.size),400,'メッセージまたは添付ファイルを入力してください。');
+      const {id:mid} = store.get('INSERT INTO messages(room,uid,body,at,reply) VALUES (?,?,?,?,?) RETURNING id',
+        room,uid,value,Date.now(),reply);
+      for (const item of hooks) if (item.recordPost) {
+        callTransactional(item.recordPost,{store,room,uid,mid,body:value,prepared:prepared.get(item)});
+      }
+      if (request) store.run('INSERT INTO sends VALUES (?,?,?,?)',room,uid,request,mid);
+      return {id:mid,created:true};
+    });
+    if (sent.created) {
+      for (const item of hooks) await item.published?.({store,room,uid,mid:sent.id});
+      notify(room,uid);
+    }
+    return sent;
+  }
+
+  function sessionFeatures() {
+    const flags = {};
+    for (const item of hooks) {
+      const provided = typeof item.sessionFlags === 'function' ? item.sessionFlags() : item.sessionFlags;
+      if (provided && typeof provided === 'object' && !Array.isArray(provided)) Object.assign(flags,provided);
+      if (Object.hasOwn(item,'attachmentsEnabled')) flags.attachmentsEnabled = !!item.attachmentsEnabled;
+      if (Object.hasOwn(item,'attachmentMaxBytes')) flags.attachmentMaxBytes = item.attachmentMaxBytes;
+    }
+    return flags;
   }
   function session(req, res, uid) {
     if (cookieValue(req, sessionCookie)) revoke(req);
@@ -84,6 +195,7 @@ export function createApi({
   function revoke(req) {
     const tokenHash = hash(cookieValue(req, sessionCookie));
     store.run('DELETE FROM sessions WHERE hash=?', tokenHash);
+    for (const item of hooks) if (item.revoked) callTransactional(item.revoked,{tokenHash});
     for (const item of listeners) if (item.tokenHash === tokenHash) item.res.end();
   }
   function notify(room, uid) {
@@ -95,6 +207,7 @@ export function createApi({
       } else {
         store.run('INSERT INTO revisions VALUES (?,1) ON CONFLICT(uid) DO UPDATE SET value=value+1',uid);
       }
+      for (const item of hooks) if (item.revised) callTransactional(item.revised,{room,uid});
       return;
     }
     for (const item of listeners) {
@@ -129,10 +242,25 @@ export function createApi({
     const now = Date.now();
     store.run('DELETE FROM sessions WHERE expires<=?',now);
     store.run('DELETE FROM oauth WHERE expires<=?',now);
+    store.run('DELETE FROM contact_verifications WHERE expires<=?',now);
+    operations.sweep();
     for (const [key, value] of attempts) if (value.until <= now) attempts.delete(key);
     for (const item of listeners) {
       if (!userFor(item.tokenHash) || !item.res.write(': keepalive\n\n')) item.res.end();
     }
+  }
+  function eventUser(req) {
+    if (req.headers.host !== base.host || req.headers.origin !== base.origin) return null;
+    const token = cookieValue(req,sessionCookie);
+    if (!identity(token)) return null;
+    const tokenHash = hash(token);
+    const user = userFor(tokenHash);
+    return user?.profile_authored ? {uid:user.id,tokenHash} : null;
+  }
+  function eventRecipient(tokenHash, uid) {
+    if (typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash) || !identity(uid)) return false;
+    const user = userFor(tokenHash);
+    return !!(user?.profile_authored && user.id === uid);
   }
 
   async function route(req, res) {
@@ -145,11 +273,14 @@ export function createApi({
     if (!['GET','HEAD'].includes(method)) {
       requireThat(req.headers.origin === base.origin,403,'操作元を確認できません。');
     }
+    if (path.startsWith('/api/manage/')) {
+      return operations.route({path,url,method,req,res,input,requireThat,json,notify,cookie,cookieValue,throttle,postMessage:(room,uid,body)=>postMessage(room,uid,{body})});
+    }
     const token = cookieValue(req, sessionCookie);
     const user = identity(token) ? userFor(hash(token)) : null;
     if (path === '/api/session' && method === 'GET') {
-      const me = user ? {id:user.id,name:user.name,color:user.color,provider:user.provider} : null;
-      return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode});
+      const me = user ? {id:user.id,provider:user.provider,...publicProfile(user)} : null;
+      return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,...sessionFeatures()});
     }
     if (path === '/api/demo' && method === 'POST' && demo) {
       throttle('demo:'+req.socket.remoteAddress,30);
@@ -196,8 +327,10 @@ export function createApi({
         try {
           const claims = await providers.finish(name,callbackUrl,url,flow);
           if (typeof claims?.sub !== 'string' || !claims.sub || claims.sub.length > 255) throw new Error('Missing subject');
-          const profileName = typeof claims.name === 'string' ? claims.name.replace(/[\u0000-\u001f\u007f]/g,'').trim() : '';
-          const account = store.user(name,claims.sub,profileName.slice(0,60) || 'メンバー');
+          const verifiedEmail = name === 'google' && claims.email_verified === true &&
+            typeof claims.email === 'string' && claims.email.length <= 254 && emailPattern.test(claims.email.trim()) ?
+            claims.email.trim().toLowerCase() : '';
+          const account = store.user(name,claims.sub,verifiedEmail);
           session(req,res,account.id);
           return redirect(res,'/');
         } catch (error) {
@@ -210,10 +343,41 @@ export function createApi({
     requireThat(path.startsWith('/api/'),404,'ページが見つかりません。');
     requireThat(user,401,'サインインしてください。');
     const uid = user.id;
+    if (path === '/api/profile' && method === 'GET') return json(res,200,publicProfile(user));
+    if (path === '/api/profile' && method === 'PATCH') {
+      throttle('write:'+uid,180);
+      const data = await input(req);
+      requireThat(userFor(hash(token)),401,'サインインしてください。');
+      const name = text(data.name,40);
+      requireThat(!/[\r\n\t]/.test(name),400,'表示名は1行で入力してください。');
+      requireThat(typeof data.avatar === 'string' && avatarSet.has(data.avatar),400,'アイコンを選んでください。');
+      requireThat(data.shareReads === undefined || typeof data.shareReads === 'boolean',400,'既読共有の設定を確認してください。');
+      const shareReads = data.shareReads === undefined ? !!user.share_reads : data.shareReads;
+      const shareReadsSince = shareReads ? (user.share_reads ? user.share_reads_since : Date.now()) : null;
+      store.run(`UPDATE users SET name=?,avatar=?,share_reads=?,share_reads_since=?,profile_authored=1 WHERE id=?`,
+        name,data.avatar,+shareReads,shareReadsSince,uid);
+      for (const row of store.all('SELECT room FROM members WHERE uid=?',uid)) notify(row.room,uid);
+      const current = userFor(hash(token));
+      return json(res,200,publicProfile(current));
+    }
+    requireThat(user.profile_authored,403,'ニックネームとアイコンを設定してください。');
     if (method !== 'GET') throttle('write:'+uid,180);
-    const bodylessPost = /^(?:\/api\/rooms\/[\w-]+\/(?:join|leave)|\/api\/messages\/\d+\/delete)$/.test(path);
-    const data = method === 'PATCH' || (method === 'POST' && !bodylessPost) ? await input(req) : null;
-    if (data) requireThat(userFor(hash(token)),401,'サインインしてください。');
+    const stillAuthorized = () => !!userFor(hash(token));
+    for (const item of hooks) {
+      if (await item.raw?.({path,url,method,req,res,user,store,json,requireThat,notify,stillAuthorized})) return;
+    }
+    const roomJoin = method === 'POST' && /^\/api\/rooms\/[\w-]+\/join$/.test(path);
+    const bodylessPost = /^(?:\/api\/rooms\/[\w-]+\/leave|\/api\/messages\/\d+\/delete)$/.test(path);
+    const hasJson = req.headers['content-type']?.split(';',1)[0] === 'application/json';
+    const data = method === 'PATCH' || (method === 'POST' && !bodylessPost && (!roomJoin || hasJson)) ?
+      await input(req) : null;
+    requireThat(stillAuthorized(),401,'サインインしてください。');
+    if (path==='/api/official-accounts' || path.startsWith('/api/official-accounts/')) {
+      return operations.memberRoute({path,url,method,req,res,user,data,store,requireThat,json,notify,throttle,stillAuthorized});
+    }
+    for (const item of hooks) {
+      if (await item.route?.({path,url,method,req,res,user,data,store,json,requireThat,notify})) return;
+    }
     if (method === 'GET') {
       if (path === '/api/events' && !poll) return stream(res,user,hash(token));
       if (path === '/api/revision' && poll) {
@@ -223,54 +387,114 @@ export function createApi({
       if (path === '/api/discover') {
         const q = text(url.searchParams.get('q') || '',80,true);
         const rooms = store.all(`
-          SELECT r.id,r.title,r.description,EXISTS(SELECT 1 FROM members WHERE room=r.id AND uid=?) AS joined,
+          SELECT r.id,r.title,r.description,coalesce(a.mode,'open')='password' AS locked,
+          EXISTS(SELECT 1 FROM members WHERE room=r.id AND uid=?) AS joined,
           (SELECT count(*) FROM members WHERE room=r.id) AS members
-          FROM rooms r WHERE kind='room' AND instr(lower(r.title||' '||r.description),lower(?))>0
+          FROM rooms r LEFT JOIN room_access a ON a.room=r.id
+          WHERE kind='room' AND instr(lower(r.title||' '||r.description),lower(?))>0
           ORDER BY members DESC, r.title LIMIT 80`,uid,q);
-        const people = store.all(`SELECT id,name,color FROM users WHERE id<>? AND ${audience}
-          AND instr(lower(name),lower(?))>0 ORDER BY name LIMIT 80`,uid,q);
+        const people = store.all(`SELECT id,name,avatar FROM users WHERE id<>? AND ${audience}
+          AND profile_authored=1 AND instr(lower(name),lower(?))>0 ORDER BY name LIMIT 80`,uid,q);
         return json(res,200,{rooms,people});
       }
-      if (path === '/api/search' || path === '/api/saved') {
-        const saved = path.endsWith('/saved');
-        const q = saved ? '' : text(url.searchParams.get('q') || '',120);
-        const rows = store.all(`SELECT m.id,m.room,m.body,m.at,u.name FROM messages m
+      if (path === '/api/search') {
+        const q = text(url.searchParams.get('q') || '',120);
+        const rows = store.all(`SELECT m.id,m.room,m.body,m.at,u.name,u.avatar FROM messages m
           JOIN members x ON x.room=m.room AND x.uid=? JOIN users u ON u.id=m.uid
-          WHERE m.deleted IS NULL AND ${saved ? 'EXISTS(SELECT 1 FROM saved WHERE uid=? AND mid=m.id)' :
-            'instr(lower(m.body),lower(?))>0'} ORDER BY m.id DESC LIMIT 60`,uid,saved ? uid : q);
+          WHERE m.deleted IS NULL AND instr(lower(m.body),lower(?))>0 ORDER BY m.id DESC LIMIT 60`,uid,q);
         return json(res,200,rows);
       }
+      if (path === '/api/contact') return json(res,200,contactFor(uid));
+    }
+
+    if (path === '/api/contact' && method === 'PATCH') {
+      requireThat(Object.hasOwn(data,'outage') || Object.hasOwn(data,'updates'),400,'変更する設定を選んでください。');
+      for (const field of ['outage','updates']) if (Object.hasOwn(data,field)) {
+        requireThat(typeof data[field] === 'boolean',400,'連絡設定を確認してください。');
+      }
+      const contact = store.get(`SELECT verified_at,outage,outage_at,updates,updates_at
+        FROM user_contacts WHERE uid=?`,uid);
+      requireThat(contact,409,'先に連絡先メールアドレスを確認してください。');
+      requireThat(contact.verified_at || (!data.outage && !data.updates),409,'先にメールアドレスを確認してください。');
+      const now = Date.now();
+      const outage = data.outage === undefined ? !!contact.outage : data.outage;
+      const updates = data.updates === undefined ? !!contact.updates : data.updates;
+      const outageAt = outage ? (contact.outage ? contact.outage_at || now : now) : null;
+      const updatesAt = updates ? (contact.updates ? contact.updates_at || now : now) : null;
+      store.run(`UPDATE user_contacts SET outage=?,outage_at=?,updates=?,updates_at=?,updated=? WHERE uid=?`,
+        +outage,outageAt,+updates,updatesAt,now,uid);
+      return json(res,200,contactFor(uid));
+    }
+    if (path === '/api/contact/verify-start' && method === 'POST') {
+      throttle('contact:'+uid,6);
+      const email = emailAddress(data.email);
+      const currentContact = store.get('SELECT email,verified_at FROM user_contacts WHERE uid=?',uid);
+      if (currentContact?.email === email && currentContact.verified_at) {
+        store.run('DELETE FROM contact_verifications WHERE uid=?',uid);
+        return json(res,200,{ok:true,verified:true});
+      }
+      const providerEmail = store.get(`SELECT email FROM private_identities
+        WHERE uid=? AND email_verified=1 AND email=?`,uid,email);
+      if (providerEmail) {
+        saveVerifiedContact(uid,email);
+        return json(res,200,{ok:true,verified:true});
+      }
+      requireThat(typeof sendMail === 'function',503,'メール確認は現在利用できません。');
+      const code = String(randomInt(0,1_000_000)).padStart(6,'0');
+      const salt = randomBytes(16).toString('hex');
+      const codeHash = codeDigest(code,salt).toString('hex');
+      const now = Date.now();
+      store.run(`INSERT INTO contact_verifications(uid,email,salt,code_hash,expires,attempts) VALUES (?,?,?,?,?,0)
+        ON CONFLICT(uid) DO UPDATE SET email=excluded.email,salt=excluded.salt,code_hash=excluded.code_hash,
+        expires=excluded.expires,attempts=0`,uid,email,salt,codeHash,now+10*60_000);
+      try {
+        await sendMail({to:email,subject:'TowaNote メールアドレス確認',
+          text:`確認コードは ${code} です。10分以内に入力してください。`});
+      } catch (error) {
+        store.run('DELETE FROM contact_verifications WHERE uid=? AND email=? AND code_hash=?',uid,email,codeHash);
+        throw new Problem(503,'確認メールを送れませんでした。時間をおいて再試行してください。');
+      }
+      return json(res,200,{ok:true,verified:false});
+    }
+    if (path === '/api/contact/verify-confirm' && method === 'POST') {
+      throttle('contact-confirm:'+uid,12);
+      const code = text(data.code,12);
+      const verification = store.get('SELECT * FROM contact_verifications WHERE uid=?',uid);
+      requireThat(verification && verification.expires > Date.now() && verification.attempts < 5,400,'確認コードを確認してください。');
+      const actual = codeDigest(code,verification.salt);
+      const expected = Buffer.from(verification.code_hash,'hex');
+      const valid = actual.length === expected.length && timingSafeEqual(actual,expected);
+      if (!valid) {
+        store.run(`UPDATE contact_verifications SET attempts=attempts+1 WHERE uid=?`,uid);
+        if (verification.attempts + 1 >= 5) store.run('DELETE FROM contact_verifications WHERE uid=?',uid);
+        throw new Problem(400,'確認コードを確認してください。');
+      }
+      saveVerifiedContact(uid,verification.email);
+      return json(res,200,contactFor(uid));
     }
 
     if (path === '/api/rooms' && method === 'POST') {
       throttle('room:'+uid,12);
-      const room = store.createRoom(uid,text(data.title,40),text(data.description ?? '',240,true));
+      const access = roomAccess.settings(data,requireThat);
+      const room = store.createRoom(uid,text(data.title,40),text(data.description ?? '',240,true),
+        id=>roomAccess.provision(id,access));
       notify(null,uid);
       return json(res,201,{room});
     }
     if (path === '/api/dm' && method === 'POST') {
       throttle('dm:'+uid,30);
       const {peer} = data;
-      requireThat(identity(peer) && peer !== uid,400,'会話相手を選んでください。');
-      requireThat(store.get(`SELECT 1 FROM users WHERE id=? AND ${audience}`,peer),404,'メンバーが見つかりません。');
+      requireThat(identity(peer) && peer !== uid,404,'メンバーが見つかりません。');
+      requireThat(store.get(`SELECT 1 FROM users WHERE id=? AND profile_authored=1 AND ${audience}`,peer),404,'メンバーが見つかりません。');
       const room = store.direct(uid,peer);
-      notify(room,uid);
       return json(res,200,{room});
-    }
-    if (path === '/api/profile' && method === 'PATCH') {
-      const {name} = data;
-      const updated = text(name,40);
-      requireThat(!/[\r\n\t]/.test(updated),400,'表示名は1行で入力してください。');
-      store.run('UPDATE users SET name=? WHERE id=?',updated,uid);
-      for (const row of store.all('SELECT room FROM members WHERE uid=?',uid)) notify(row.room,uid);
-      return json(res,200,{name:updated});
     }
 
     const roomMatch = path.match(/^\/api\/rooms\/([\w-]{1,64})\/(join|leave|messages|seen|preferences|members|pins)$/);
     if (roomMatch) {
       const [,room,action] = roomMatch;
       if (action === 'join' && method === 'POST') {
-        requireThat(store.get("SELECT 1 FROM rooms WHERE id=? AND kind='room'",room),404,'公開ルームが見つかりません。');
+        roomAccess.authorizeJoin(room,uid,data?.password,requireThat,req.socket.remoteAddress);
         store.run('INSERT OR IGNORE INTO members(room,uid,seen) VALUES (?,?,coalesce((SELECT max(id) FROM messages WHERE room=?),0))',room,uid,room);
         notify(room,uid);
         return json(res,200,{room});
@@ -289,27 +513,14 @@ export function createApi({
         if (around) {
           requireThat(store.get('SELECT 1 FROM messages WHERE room=? AND id=?',room,around),404,'メッセージが見つかりません。');
           const edge = store.get('SELECT id FROM messages WHERE room=? AND id>=? ORDER BY id LIMIT 1 OFFSET 15',room,around);
-          return json(res,200,store.messages(room,uid,edge?.id || maxId,0));
+          const result = await decorateMessages(room,uid,store.messages(room,uid,edge?.id || maxId,0));
+          return json(res,200,result);
         }
-        return json(res,200,store.messages(room,uid,before,0));
+        const result = await decorateMessages(room,uid,store.messages(room,uid,before,0));
+        return json(res,200,result);
       }
       if (action === 'messages' && method === 'POST') {
-        const value = text(data.body,4000);
-        const reply = idNumber(data.reply,true);
-        const request = data.request;
-        requireThat(request === undefined || (typeof request === 'string' && /^[a-f0-9-]{36}$/.test(request)),
-          400,'送信番号を確認してください。');
-        const sent = store.transaction(() => {
-          const previous = request && store.get('SELECT mid FROM sends WHERE room=? AND uid=? AND request=?',room,uid,request);
-          if (previous) return {id:previous.mid,created:false};
-          if (reply) requireThat(store.get('SELECT 1 FROM messages WHERE room=? AND id=? AND deleted IS NULL',room,reply),
-            400,'返信元のメッセージが表示できません。');
-          const {id:mid} = store.get('INSERT INTO messages(room,uid,body,at,reply) VALUES (?,?,?,?,?) RETURNING id',
-            room,uid,value,Date.now(),reply);
-          if (request) store.run('INSERT INTO sends VALUES (?,?,?,?)',room,uid,request,mid);
-          return {id:mid,created:true};
-        });
-        if (sent.created) notify(room,uid);
+        const sent = await postMessage(room,uid,data);
         return json(res,sent.created ? 201 : 200,{id:sent.id});
       }
       if (action === 'seen' && method === 'POST') {
@@ -332,39 +543,45 @@ export function createApi({
         return json(res,200,{ok:true});
       }
       if (action === 'members' && method === 'GET') {
-        return json(res,200,store.all(`SELECT u.id,u.name,u.color,u.id=? AS owner
+        return json(res,200,store.all(`SELECT u.id,u.name,u.avatar,u.id=? AS owner
           FROM members x JOIN users u ON x.uid=u.id WHERE x.room=? ORDER BY owner DESC,u.name LIMIT 150`,member.owner,room));
       }
       if (action === 'pins' && method === 'GET') {
-        return json(res,200,store.all(`SELECT m.id,m.room,m.body,m.at,u.name FROM pins p JOIN messages m ON p.mid=m.id
+        return json(res,200,store.all(`SELECT m.id,m.room,m.body,m.at,u.name,u.avatar FROM pins p JOIN messages m ON p.mid=m.id
           JOIN users u ON m.uid=u.id WHERE p.room=? AND m.deleted IS NULL ORDER BY m.id DESC LIMIT 30`,room));
       }
     }
-    const message = path.match(/^\/api\/messages\/(\d+)\/(edit|delete|reaction|save|pin)$/);
+    const message = path.match(/^\/api\/messages\/(\d+)\/(edit|delete|reaction|pin)$/);
     if (message) {
       const [,raw,action] = message;
       const mid = idNumber(raw);
       const row = visibleMessage(mid,uid);
       if (action === 'edit' && method === 'PATCH') {
         requireThat(row.uid === uid,403,'自分のメッセージだけ編集できます。');
-        store.run('UPDATE messages SET body=?,edited=? WHERE id=?',text(data.body,4000),Date.now(),mid);
+        const updated = text(data.body,4000);
+        store.transaction(() => {
+          store.run('UPDATE messages SET body=?,edited=? WHERE id=?',updated,Date.now(),mid);
+          for (const item of hooks) if (item.edited) {
+            callTransactional(item.edited,{store,room:row.room,mid,body:updated});
+          }
+        });
       } else if (action === 'delete' && method === 'POST') {
         requireThat(row.uid === uid || row.owner === uid,403,'このメッセージの削除権限がありません。');
         store.transaction(() => {
           store.run("UPDATE messages SET deleted=?,body='' WHERE id=?",Date.now(),mid);
           store.run('DELETE FROM pins WHERE mid=?',mid);
-          store.run('DELETE FROM saved WHERE mid=?',mid);
           store.run('DELETE FROM reactions WHERE mid=?',mid);
+          for (const item of hooks) if (item.deleted) {
+            callTransactional(item.deleted,{store,room:row.room,mid});
+          }
         });
-      } else if (['reaction','save','pin'].includes(action) && method === 'POST') {
+      } else if (['reaction','pin'].includes(action) && method === 'POST') {
         requireThat(typeof data.enabled === 'boolean',400,'設定を確認してください。');
         if (action === 'reaction') {
           requireThat(emojis.has(data.emoji),400,'リアクションを選んでください。');
           store.run(data.enabled ? 'INSERT OR IGNORE INTO reactions VALUES (?,?,?)' :
             'DELETE FROM reactions WHERE mid=? AND uid=? AND emoji=?',mid,uid,data.emoji);
         }
-        if (action === 'save') store.run(data.enabled ? 'INSERT OR IGNORE INTO saved VALUES (?,?)' :
-          'DELETE FROM saved WHERE uid=? AND mid=?',uid,mid);
         if (action === 'pin') {
           requireThat(row.owner === uid || row.kind === 'dm',403,'公開ルームでは管理者が固定できます。');
           if (data.enabled && !store.get('SELECT 1 FROM pins WHERE room=? AND mid=?',row.room,mid)) {
@@ -374,7 +591,7 @@ export function createApi({
             'DELETE FROM pins WHERE room=? AND mid=?',row.room,mid);
         }
       } else throw new Problem(405,'この操作には対応していません。');
-      notify(action === 'save' ? null : row.room,uid);
+      notify(row.room,uid);
       return json(res,200,{ok:true});
     }
     throw new Problem(404,'指定された操作は見つかりません。');
@@ -393,5 +610,5 @@ export function createApi({
       if (!res.headersSent) json(res,error.status || 500,{error:error.status ? error.message : 'サーバーで問題が発生しました。'});
     });
   }
-  return {handle,sweep};
+  return {handle,sweep,eventUser,eventRecipient};
 }

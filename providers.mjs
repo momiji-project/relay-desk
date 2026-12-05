@@ -5,7 +5,8 @@ const lineApi = 'https://api.line.me/oauth2/v2.1';
 const supported = ['google', 'line'];
 
 export function makeProviders(settings) {
-  const enabled = supported.filter(name => settings[name]?.id && settings[name]?.secret);
+  const enabled = supported.filter(name => settings[name]?.id && settings[name]?.secret &&
+    (name !== 'line' || settings.line.allowed === true));
   let googleDiscovery;
   const google = () => googleDiscovery ??= oidc.discovery(
     new URL('https://accounts.google.com'),
@@ -25,7 +26,7 @@ export function makeProviders(settings) {
     enabled,
     async start(name, redirect, flow) {
       const params = new URLSearchParams({
-        redirect_uri: redirect, response_type: 'code', scope: 'openid profile',
+        redirect_uri: redirect, response_type: 'code', scope: name === 'google' ? 'openid email' : 'openid',
         state: flow.state, nonce: flow.nonce, code_challenge_method: 'S256',
         code_challenge: await oidc.calculatePKCECodeChallenge(flow.verifier)
       });

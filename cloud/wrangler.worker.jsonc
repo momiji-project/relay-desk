@@ -2,6 +2,7 @@
   "name": "relay-desk-workspace",
   "main": "chat-worker.mjs",
   "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
   "vars": {"BASE_URL":"https://relay-desk-6zn.pages.dev"},
   "workers_dev": false,
   "preview_urls": false,

@@ -4,7 +4,9 @@ export const schema = `
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY, provider TEXT NOT NULL, subject TEXT NOT NULL,
-  name TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0, UNIQUE(provider,subject)
+  name TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0,
+  avatar TEXT NOT NULL DEFAULT 'sun', share_reads INTEGER NOT NULL DEFAULT 0, share_reads_since INTEGER,
+  profile_authored INTEGER NOT NULL DEFAULT 0, UNIQUE(provider,subject)
 );
 CREATE TABLE IF NOT EXISTS sessions (
   hash TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
@@ -49,21 +51,95 @@ CREATE TABLE IF NOT EXISTS saved (
 CREATE TABLE IF NOT EXISTS pins (
   room TEXT NOT NULL REFERENCES rooms(id), mid INTEGER NOT NULL REFERENCES messages(id),
   PRIMARY KEY(room,mid)
+);
+CREATE TABLE IF NOT EXISTS private_identities (
+  uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL,
+  email_verified INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_contacts (
+  uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL DEFAULT '',
+  verified_at INTEGER, outage INTEGER NOT NULL DEFAULT 0,
+  outage_at INTEGER, updates INTEGER NOT NULL DEFAULT 0,
+  updates_at INTEGER, updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contact_verifications (
+  uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL,
+  salt TEXT NOT NULL, code_hash TEXT NOT NULL, expires INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
 );`;
 
+export const avatarKeys = Object.freeze(['sun','leaf','wave','plum','sky','rose','amber','slate']);
+
 export class ChatStore {
-  user(provider, subject, name) {
-    const id = randomUUID();
-    this.run('INSERT OR IGNORE INTO users VALUES (?,?,?,?,?)', id, provider, subject, name,
-      Number.parseInt(id.slice(0, 2), 16) % 6);
-    return this.get('SELECT id,name,color,provider FROM users WHERE provider=? AND subject=?', provider, subject);
+  prepareIdentity() {
+    const columns = new Set(this.all('PRAGMA table_info(users)').map(column => column.name));
+    const addedAvatar = !columns.has('avatar');
+    if (addedAvatar) this.run("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT 'sun'");
+    if (!columns.has('share_reads')) this.run('ALTER TABLE users ADD COLUMN share_reads INTEGER NOT NULL DEFAULT 0');
+    if (!columns.has('share_reads_since')) this.run('ALTER TABLE users ADD COLUMN share_reads_since INTEGER');
+    if (!columns.has('profile_authored')) this.run('ALTER TABLE users ADD COLUMN profile_authored INTEGER NOT NULL DEFAULT 0');
+    this.run(`CREATE TABLE IF NOT EXISTS private_identities (
+      uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL,
+      email_verified INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)`);
+    this.run(`CREATE TABLE IF NOT EXISTS user_contacts (
+      uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL DEFAULT '', verified_at INTEGER,
+      outage INTEGER NOT NULL DEFAULT 0, outage_at INTEGER,
+      updates INTEGER NOT NULL DEFAULT 0, updates_at INTEGER, updated INTEGER NOT NULL)`);
+    const contactColumns = new Set(this.all('PRAGMA table_info(user_contacts)').map(column => column.name));
+    if (!contactColumns.has('outage_at')) this.run('ALTER TABLE user_contacts ADD COLUMN outage_at INTEGER');
+    if (!contactColumns.has('updates_at')) this.run('ALTER TABLE user_contacts ADD COLUMN updates_at INTEGER');
+    this.run(`CREATE TABLE IF NOT EXISTS contact_verifications (
+      uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL, salt TEXT NOT NULL,
+      code_hash TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)`);
+    this.transaction(() => {
+      this.run("UPDATE users SET profile_authored=1 WHERE provider='demo'");
+      this.run("UPDATE users SET name='' WHERE provider<>'demo' AND profile_authored=0");
+      if (addedAvatar) this.run(`UPDATE users SET avatar=CASE color
+        WHEN 0 THEN 'sun' WHEN 1 THEN 'leaf' WHEN 2 THEN 'wave' WHEN 3 THEN 'plum'
+        WHEN 4 THEN 'sky' WHEN 5 THEN 'rose' ELSE 'slate' END WHERE provider='demo'`);
+      this.run(`UPDATE users SET avatar=CASE color
+        WHEN 0 THEN 'sun' WHEN 1 THEN 'leaf' WHEN 2 THEN 'wave' WHEN 3 THEN 'plum'
+        WHEN 4 THEN 'sky' WHEN 5 THEN 'rose' ELSE 'slate' END
+        WHERE avatar NOT IN ('sun','leaf','wave','plum','sky','rose','amber','slate') OR avatar IS NULL`);
+    });
   }
-  createRoom(owner, title, description) {
+  user(provider, subject, verifiedEmail = '') {
+    const id = randomUUID();
+    return this.transaction(() => {
+      this.run(`INSERT OR IGNORE INTO users(id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
+        VALUES (?,?,?,'',?,'sun',0,NULL,0)`, id, provider, subject, Number.parseInt(id.slice(0, 2), 16) % 6);
+      const account = this.get(`SELECT id,name,avatar,share_reads,share_reads_since,profile_authored,provider
+        FROM users WHERE provider=? AND subject=?`, provider, subject);
+      if (verifiedEmail) {
+        const previous = this.get('SELECT email FROM private_identities WHERE uid=?',account.id)?.email;
+        const now = Date.now();
+        this.run(`INSERT INTO private_identities(uid,email,email_verified,updated) VALUES (?,?,1,?)
+          ON CONFLICT(uid) DO UPDATE SET email=excluded.email,email_verified=1,updated=excluded.updated`,
+        account.id,verifiedEmail,now);
+        const contact = this.get('SELECT email,verified_at,outage,updates FROM user_contacts WHERE uid=?',account.id);
+        if (!contact || !contact.email) {
+          this.run(`INSERT INTO user_contacts(uid,email,verified_at,outage,outage_at,updates,updates_at,updated)
+            VALUES (?,?,?,0,NULL,0,NULL,?)
+            ON CONFLICT(uid) DO UPDATE SET email=excluded.email,verified_at=excluded.verified_at,
+            outage=0,outage_at=NULL,updates=0,updates_at=NULL,updated=excluded.updated`,account.id,verifiedEmail,now,now);
+        } else if (contact.email === verifiedEmail) {
+          this.run('UPDATE user_contacts SET verified_at=coalesce(verified_at,?),updated=? WHERE uid=?',now,now,account.id);
+        } else if (previous === contact.email && !contact.outage && !contact.updates) {
+          this.run(`UPDATE user_contacts SET email=?,verified_at=?,outage=0,outage_at=NULL,
+            updates=0,updates_at=NULL,updated=? WHERE uid=?`,
+            verifiedEmail,now,now,account.id);
+        }
+      }
+      return account;
+    });
+  }
+  createRoom(owner, title, description, initialize) {
     const id = randomUUID();
     this.transaction(() => {
       this.run("INSERT INTO rooms(id,kind,title,description,owner,created) VALUES (?,'room',?,?,?,?)",
         id, title, description, owner, Date.now());
       this.run('INSERT INTO members(room,uid) VALUES (?,?)', id, owner);
+      initialize?.(id);
     });
     return id;
   }
@@ -81,7 +157,8 @@ export class ChatStore {
   sidebar(uid) {
     return this.all(`
       SELECT r.id,r.kind,r.description,r.owner,m.favorite,m.muted,m.seen,
-      coalesce(p.name,r.title) AS title, p.color, p.id AS peer,
+      coalesce(p.name,r.title) AS title, p.avatar, p.id AS peer,
+      coalesce(p.provider='official',0) AS official,
       (SELECT count(*) FROM members WHERE room=r.id) AS members,
       (SELECT count(*) FROM messages WHERE room=r.id AND id>m.seen AND uid<>m.uid AND deleted IS NULL) AS unread,
       coalesce((SELECT max(id) FROM messages WHERE room=r.id),0) AS latest
@@ -92,12 +169,12 @@ export class ChatStore {
   }
   messages(room, uid, before, since) {
     const results = this.all(`SELECT m.id,m.room,m.uid,m.body,m.at,m.edited,m.deleted,m.reply,
-      u.name,u.color,p.name AS reply_name,CASE WHEN ref.deleted IS NULL THEN substr(ref.body,1,120) END AS reply_body,
-      EXISTS(SELECT 1 FROM saved WHERE uid=? AND mid=m.id) AS saved,
+      u.name,u.avatar,p.name AS reply_name,p.avatar AS reply_avatar,
+      CASE WHEN ref.deleted IS NULL THEN substr(ref.body,1,120) END AS reply_body,
       EXISTS(SELECT 1 FROM pins WHERE room=m.room AND mid=m.id) AS pinned
       FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN messages ref ON m.reply=ref.id AND ref.room=m.room
       LEFT JOIN users p ON p.id=ref.uid WHERE m.room=? AND m.id<? AND m.id>=? ORDER BY m.id DESC LIMIT ?`,
-      uid, room, before, since || 0, 51);
+      room, before, since || 0, 51);
     const more = results.length === 51;
     const rows = results.slice(0, 50).reverse();
     if (rows.length) {
@@ -122,7 +199,9 @@ export class ChatStore {
       ['ken','鈴木 健太',3], ['yui','高橋 結衣',4], ['sho','中村 翔',5]
     ];
     this.transaction(() => {
-      for (const [id,name,color] of people) this.run("INSERT INTO users VALUES (?,'demo',?,?,?)", id, id, name, color);
+      for (const [id,name,color] of people) this.run(`INSERT INTO users
+        (id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
+        VALUES (?,'demo',?,?,?,?,0,NULL,1)`, id, id, name, color,avatarKeys[color]);
       const spaces = [
         ['general','全社連絡','全チーム共通のお知らせと、業務に関する情報共有の場。','aki',people.map(p => p[0])],
         ['project','プロジェクト推進','進捗、意思決定、レビュー依頼を共有します。','nao',['aki','nao','mina','ken']],

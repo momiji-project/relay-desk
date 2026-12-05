@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#7e1829">
+  <meta name="description" content="TowaNoteの運営アカウント、グループ、公式個別対応を管理します。">
+  <title>運営管理 | TowaNote</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="stylesheet" href="/manage.css">
+  <script type="module" src="/manage.js"></script>
+</head>
+<body>
+  <div id="auth" class="auth-shell" hidden>
+    <section class="auth-brand" aria-labelledby="auth-brand-title">
+      <a class="brand" href="/" aria-label="TowaNote"><span class="brand-mark" aria-hidden="true"></span><span>Towa<i>Note</i></span></a>
+      <div><p class="eyebrow">OPERATOR CONSOLE</p><h1 id="auth-brand-title">会話の場を、<br>丁寧に運営する。</h1><p>運営アカウントごとにグループと公式個別対応を整理できます。</p></div>
+      <p class="auth-privacy"><span aria-hidden="true">◇</span>一般ユーザー同士のダイレクトメッセージは管理画面に表示されません。</p>
+    </section>
+    <main class="auth-main">
+      <section class="auth-card" aria-labelledby="auth-title">
+        <p class="eyebrow">TOWANOTE MANAGE</p><h2 id="auth-title">運営者ログイン</h2>
+        <p id="auth-description">運営者として登録したメールアドレスでログインします。</p>
+        <div class="auth-tabs" role="tablist" aria-label="ログイン方法">
+          <button id="login-tab" type="button" role="tab" aria-selected="true">ログイン</button>
+          <button id="register-tab" type="button" role="tab" aria-selected="false">運営者登録</button>
+        </div>
+        <form id="auth-form" class="stack">
+          <label>メールアドレス<input id="auth-email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label>パスワード<input id="auth-password" type="password" autocomplete="current-password" minlength="10" maxlength="200" required></label>
+          <label id="invite-field" hidden><span id="invite-label">運営者招待コード</span><input id="auth-invite" type="text" autocomplete="one-time-code" maxlength="200"></label>
+          <p id="bootstrap-note" class="form-note" hidden>最初の運営者を登録します。環境設定で発行された初期登録コードを入力してください。</p>
+          <button id="auth-submit" class="primary-button" type="submit">ログイン</button>
+        </form>
+        <div id="demo-start" class="demo-start" hidden><span>公開体験版</span><button id="demo-login" type="button">運営画面を体験する</button></div>
+        <p id="auth-error" class="error-message" role="alert" hidden></p>
+        <a class="member-link" href="/">一般ユーザー用チャットへ戻る</a>
+      </section>
+    </main>
+  </div>
+  <div id="console" class="console" hidden>
+    <header class="topbar">
+      <button id="mobile-menu" class="icon-button mobile-only" type="button" aria-label="運営アカウント一覧を開閉" aria-controls="account-rail" aria-expanded="false">☰</button>
+      <a class="brand" href="/" aria-label="TowaNote"><span class="brand-mark" aria-hidden="true"></span><span>Towa<i>Note</i></span></a>
+      <span class="console-label">運営管理</span>
+      <div class="operator"><span id="operator-email"></span><button id="logout" type="button">ログアウト</button></div>
+    </header>
+    <div class="console-grid">
+      <aside id="account-rail" class="account-rail" aria-label="運営アカウント">
+        <div class="rail-head"><div><p class="eyebrow">ACCOUNTS</p><h1>運営アカウント</h1></div><button id="new-account" class="square-button" type="button" aria-label="運営アカウントを追加">＋</button></div>
+        <nav id="account-list" class="account-list" aria-label="運営アカウント一覧"></nav>
+        <p class="rail-note">切り替えたアカウントのグループと公式個別対応だけを表示します。</p>
+      </aside>
+      <main id="workspace" class="workspace">
+        <section id="empty-workspace" class="empty-workspace"><span class="empty-symbol" aria-hidden="true">◇</span><h2>運営アカウントを選択</h2><p>左の一覧から、管理するアカウントを選んでください。</p></section>
+        <div id="account-workspace" hidden>
+          <header class="workspace-head">
+            <div><p class="eyebrow">ACTIVE ACCOUNT</p><h2 id="account-name"></h2><p id="account-summary"></p></div>
+            <div class="head-actions"><button id="invite-operator" class="secondary-button" type="button">運営者を招待</button><button id="new-group" class="primary-button" type="button">グループを作成</button></div>
+          </header>
+          <nav id="section-tabs" class="section-tabs" aria-label="管理対象">
+            <button type="button" data-view="groups" aria-current="page"><span>グループ</span><b id="group-count">0</b></button>
+            <button type="button" data-view="threads"><span>公式個別対応</span><b id="thread-count">0</b></button>
+            <button type="button" data-view="members"><span>登録人数</span><b id="member-count">0</b></button>
+          </nav>
+          <section id="content" class="content" aria-live="polite"></section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><header><h2 id="dialog-title"></h2><button id="dialog-close" class="icon-button" type="button" aria-label="閉じる">×</button></header><div id="dialog-body"></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

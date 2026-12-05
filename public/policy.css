@@ -1,0 +1,16 @@
+.policy { margin: 0; background: #edf4f5; color: #183139; }
+.policy-content {
+  width: min(44rem,calc(100% - 2rem));
+  margin: clamp(1rem,8vw,5rem) auto;
+  padding: clamp(1.25rem,5vw,3rem);
+  border: 1px solid #d5e3e4;
+  border-radius: 1.4rem;
+  background: #fff;
+  line-height: 1.85;
+}
+.policy-content h1 { margin-block: .8rem 1.1rem; font-size: clamp(1.6rem,5vw,2.3rem); }
+.policy-content h2 { margin-block: 1.5rem .35rem; font-size: 1.12rem; }
+.policy-content p { margin: .6rem 0; }
+.policy-content a { color: #105e5c; text-decoration: underline; }
+.policy-content summary { color: #105e5c; font-weight: 670; cursor: pointer; }
+.policy-content details { padding: .8rem 1rem; background: #eff7f5; border-radius: .65rem; margin-block: 1rem; }
