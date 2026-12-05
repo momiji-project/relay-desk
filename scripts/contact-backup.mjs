@@ -21,7 +21,12 @@ if (action === 'decrypt') {
   const endpoint = new URL('/api/ops/contact-export',origin);
   const exportKey = process.env.RECOVERY_EXPORT_KEY;
   if (endpoint.protocol!=='https:' || !exportKey || exportKey.length<32) throw new Error('HTTPS and RECOVERY_EXPORT_KEY are required.');
+  endpoint.searchParams.set('format','2');
+  const requestExport = url => fetch(url,{
+    headers:{Authorization:'Bearer '+exportKey},redirect:'error',signal:AbortSignal.timeout(10000)
+  });
   const invalid = () => new Error('Export returned invalid or incomplete data. No backup was written.');
+  const changed = () => new Error('Contact consent changed during export. Restart the export. No backup was written.');
   const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const validEmail = value => typeof value === 'string' && value.length<=254 && value===value.trim() &&
     value===value.toLowerCase() && emailPattern.test(value);
@@ -45,12 +50,13 @@ if (action === 'decrypt') {
     }
     return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
   };
-  const validatePage = (data,after) => {
+  const validatePage = (data,offset,previousEmail,revision) => {
     if (!data || typeof data!=='object' || Array.isArray(data) || !Array.isArray(data.items) ||
-        data.items.length>250 || (after && !data.items.length) ||
-        (data.next!==null && !validEmail(data.next))) throw invalid();
+        data.items.length>250 || (offset>0 && !data.items.length) ||
+        typeof data.revision!=='string' || !/^[a-f0-9]{32}$/.test(data.revision)) throw invalid();
+    if (revision!==null && revision!==data.revision) throw changed();
     const items = [];
-    let last = after;
+    let last = previousEmail;
     for (const item of data.items) {
       if (!item || typeof item!=='object' || Array.isArray(item) || !validEmail(item.email) || !newer(item.email,last) ||
           ![0,1].includes(item.outage) || ![0,1].includes(item.updates) || (!item.outage && item.outage_at!==null) ||
@@ -61,19 +67,21 @@ if (action === 'decrypt') {
         outage_at:item.outage_at,updates_at:item.updates_at,updated:item.updated});
       last = item.email;
     }
-    if (data.next!==null && (items.length!==250 || data.next!==last)) throw invalid();
-    return {items,next:data.next};
+    if (data.next!==null && (items.length!==250 || data.next!==offset+250)) throw invalid();
+    return {items,next:data.next,revision:data.revision};
   };
   const items = [];
-  let after = '';
+  let offset = 0;
+  let revision = null;
   for (let page=0; page<80; page++) {
-    const response = await fetch(endpoint,{
-      headers:{Authorization:'Bearer '+exportKey},redirect:'error',signal:AbortSignal.timeout(10000)
-    });
+    const response = await requestExport(endpoint);
+    if (response.status===409) throw changed();
     if (response.status!==200) throw new Error('Export refused: '+response.status+'. No backup was written.');
-    let data;
-    try { data = validatePage(await readPage(response),after); }
+    let payload;
+    try { payload = await readPage(response); }
     catch { throw invalid(); }
+    const data=validatePage(payload,offset,items.at(-1)?.email || '',revision);
+    revision=data.revision;
     items.push(...data.items);
     if (data.next===null) {
       const salt = randomBytes(16);
@@ -85,6 +93,13 @@ if (action === 'decrypt') {
       try {
         const tempFile=join(pending,'encrypted');
         await writeFile(tempFile,JSON.stringify(backup)+'\n',{flag:'wx',mode:0o600});
+        const check=new URL(endpoint);
+        check.searchParams.delete('offset');
+        check.searchParams.set('revision',revision);
+        check.searchParams.set('check','1');
+        const confirmation=await requestExport(check);
+        if (confirmation.status===409) throw changed();
+        if (confirmation.status!==204) throw new Error('Could not confirm the export revision. No backup was written.');
         await link(tempFile,pathname);
       } catch (error) {
         if (error?.code==='EEXIST') throw new Error('Backup destination already exists. No file was overwritten.');
@@ -96,8 +111,9 @@ if (action === 'decrypt') {
       break;
     }
     if (page===79) throw new Error('Export was incomplete. No backup was written.');
-    after = data.next;
-    endpoint.searchParams.set('after',after);
+    offset = data.next;
+    endpoint.searchParams.set('offset',String(offset));
+    endpoint.searchParams.set('revision',revision);
     await new Promise(resolve=>setTimeout(resolve,3500));
   }
 }

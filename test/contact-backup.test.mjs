@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 const script = fileURLToPath(new URL('../scripts/contact-backup.mjs',import.meta.url));
 const passphrase = 'test-passphrase-which-is-not-production';
 const exportKey = 'test-export-key-that-is-at-least-32-characters';
+const revision = 'a'.repeat(32);
+const newRevision = 'b'.repeat(32);
 const fixtureSource = `
+import { readdir,readFile } from 'node:fs/promises';
+import { dirname,join } from 'node:path';
 const pages=JSON.parse(Buffer.from(process.env.CONTACT_BACKUP_PAGES,'base64url'));
 const timer=globalThis.setTimeout;
 globalThis.setTimeout=(callback,delay,...args)=>timer(callback,delay===3500 ? 0 : delay,...args);
@@ -17,10 +21,24 @@ globalThis.fetch=async (input,options)=>{
   const page=pages.shift();
   if (!page) throw new Error('Unexpected fixture request');
   const url=new URL(input);
-  if ((url.searchParams.get('after')||null)!==(page.after||null) || options.headers.Authorization!=='Bearer '+process.env.RECOVERY_EXPORT_KEY) {
+  const expected=new URLSearchParams({format:'2'});
+  if (page.offset) expected.set('offset',String(page.offset));
+  if (page.revision) expected.set('revision',page.revision);
+  if (page.check) expected.set('check','1');
+  if (url.searchParams.toString()!==expected.toString() || options.headers.Authorization!=='Bearer '+process.env.RECOVERY_EXPORT_KEY) {
     throw new Error('Unexpected fixture request');
   }
-  return new Response(page.raw===undefined ? JSON.stringify(page.body) : page.raw,{
+  if (page.check) {
+    const parent=dirname(process.argv[3]);
+    const pending=(await readdir(parent)).filter(name=>name.startsWith('.towanote-backup-'));
+    if (pending.length!==1) throw new Error('Check must occur after staging the encrypted file');
+    const encrypted=JSON.parse(await readFile(join(parent,pending[0],'encrypted'),'utf8'));
+    if (encrypted.version!==1 || typeof encrypted.contents!=='string' || encrypted.contents.includes('@')) {
+      throw new Error('Invalid encrypted staging file');
+    }
+  }
+  const body=page.status===204?null:page.raw===undefined?JSON.stringify(page.body):page.raw;
+  return new Response(body,{
     status:page.status||200,headers:{'Content-Type':page.contentType||'application/json'}
   });
 };`;
@@ -55,14 +73,18 @@ function contact(number,overrides={}) {
 }
 
 const missing = pathname => assert.rejects(access(pathname),error => error?.code==='ENOENT');
+const firstPage = (items,next=null) => ({body:{items,next,revision}});
+const secondPage = (items,snapshot=revision) => ({offset:250,revision,body:{items,next:null,revision:snapshot}});
+const finalCheck = {check:true,revision,status:204};
 
 test('actual CLI exports and decrypts two consent pages',async t => {
   const pathname = await destination(t);
   const first = Array.from({length:250},(_,index) => contact(index));
   const second = [contact(250,{unapproved_private_field:'must not persist'})];
   const pages = [
-    {after:null,body:{items:first,next:first.at(-1).email}},
-    {after:first.at(-1).email,body:{items:second,next:null}}
+    firstPage(first,250),
+    secondPage(second),
+    finalCheck
   ];
   const exported = await runCli(['export',pathname,'https://fixture.invalid'],pages);
   assert.equal(exported.code,0,exported.stderr);
@@ -83,7 +105,7 @@ test('actual CLI exports and decrypts two consent pages',async t => {
 
 test('actual CLI accepts a valid empty snapshot',async t => {
   const pathname = await destination(t);
-  const exported = await runCli(['export',pathname,'https://fixture.invalid'],[{body:{items:[],next:null}}]);
+  const exported = await runCli(['export',pathname,'https://fixture.invalid'],[firstPage([]),finalCheck]);
   assert.equal(exported.code,0,exported.stderr);
   const decrypted = await runCli(['decrypt',pathname]);
   assert.deepEqual(JSON.parse(decrypted.stdout).items,[]);
@@ -93,28 +115,33 @@ test('invalid, partial, and looping exports never create a backup',async t => {
   const first = Array.from({length:250},(_,index) => contact(index));
   const cases = {
     corrupt:[{raw:'{"items":'}],
-    partial:[{body:{items:first,next:first.at(-1).email}},{after:first.at(-1).email,status:503,body:{error:'unavailable'}}],
+    partial:[firstPage(first,250),{offset:250,revision,status:503,body:{error:'unavailable'}}],
     'partial content status':[{status:206,body:{items:[contact(0)],next:null}}],
-    'empty continuation':[{body:{items:first,next:first.at(-1).email}},
-      {after:first.at(-1).email,body:{items:[],next:null}}],
-    looping:[{body:{items:first,next:first.at(-1).email}},
-      {after:first.at(-1).email,body:{items:[first.at(-1)],next:null}}],
-    'boolean flag':[{body:{items:[contact(0,{outage:true})],next:null}}],
-    'timestamp without opt-in':[{body:{items:[contact(0,{updates:0,updates_at:1_700_000_000_000,outage:1})],next:null}}],
-    'no opt-in':[{body:{items:[contact(0,{outage:0,outage_at:null,updates:0,updates_at:null})],next:null}}]
+    'legacy response':[{body:{items:[],next:null}}],
+    'invalid next':[firstPage(first,500)],
+    'empty continuation':[firstPage(first,250),secondPage([])],
+    looping:[firstPage(first,250),secondPage([first.at(-1)])],
+    'consent changed between pages':[firstPage(first,250),{offset:250,revision,status:409}],
+    'mixed revisions returned':[firstPage(first,250),secondPage([contact(250)],newRevision)],
+    'consent changed after last page':[firstPage([contact(0)]),{...finalCheck,status:409}],
+    'confirmation unavailable':[firstPage([contact(0)]),{...finalCheck,status:503}],
+    'boolean flag':[firstPage([contact(0,{outage:true})])],
+    'timestamp without opt-in':[firstPage([contact(0,{updates:0,updates_at:1_700_000_000_000,outage:1})])],
+    'no opt-in':[firstPage([contact(0,{outage:0,outage_at:null,updates:0,updates_at:null})])]
   };
   for (const [name,pages] of Object.entries(cases)) await t.test(name,async inner => {
     const pathname = await destination(inner,name.replaceAll(' ','-')+'.backup');
     const exported = await runCli(['export',pathname,'https://fixture.invalid'],pages);
     assert.equal(exported.code,1);
     await missing(pathname);
+    assert.deepEqual(await readdir(dirname(pathname)),[]);
   });
 });
 
 test('actual CLI never overwrites an existing destination',async t => {
   const pathname = await destination(t);
   await writeFile(pathname,'sentinel',{mode:0o600});
-  const exported = await runCli(['export',pathname,'https://fixture.invalid'],[{body:{items:[],next:null}}]);
+  const exported = await runCli(['export',pathname,'https://fixture.invalid'],[firstPage([]),finalCheck]);
   assert.equal(exported.code,1);
   assert.match(exported.stderr,/already exists/);
   assert.equal(await readFile(pathname,'utf8'),'sentinel');

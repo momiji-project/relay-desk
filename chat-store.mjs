@@ -105,6 +105,37 @@ export class ChatStore {
     const contactColumns = new Set(this.all('PRAGMA table_info(user_contacts)').map(column => column.name));
     if (!contactColumns.has('outage_at')) this.run('ALTER TABLE user_contacts ADD COLUMN outage_at INTEGER');
     if (!contactColumns.has('updates_at')) this.run('ALTER TABLE user_contacts ADD COLUMN updates_at INTEGER');
+    this.run(`INSERT OR IGNORE INTO metadata(key,value)
+      VALUES ('contact_export_revision','00000000000000000000000000000000')`);
+    this.run(`CREATE TRIGGER IF NOT EXISTS contact_export_revision_insert
+      AFTER INSERT ON user_contacts
+      WHEN NEW.verified_at IS NOT NULL AND (NEW.outage=1 OR NEW.updates=1)
+      BEGIN
+        UPDATE metadata SET value=lower(hex(randomblob(16)))
+          WHERE key='contact_export_revision';
+      END`);
+    this.run(`CREATE TRIGGER IF NOT EXISTS contact_export_revision_delete
+      AFTER DELETE ON user_contacts
+      WHEN OLD.verified_at IS NOT NULL AND (OLD.outage=1 OR OLD.updates=1)
+      BEGIN
+        UPDATE metadata SET value=lower(hex(randomblob(16)))
+          WHERE key='contact_export_revision';
+      END`);
+    this.run(`CREATE TRIGGER IF NOT EXISTS contact_export_revision_update
+      AFTER UPDATE ON user_contacts
+      WHEN ((OLD.verified_at IS NOT NULL AND (OLD.outage=1 OR OLD.updates=1))
+        OR (NEW.verified_at IS NOT NULL AND (NEW.outage=1 OR NEW.updates=1)))
+        AND NOT (NEW.email IS OLD.email
+          AND NEW.verified_at IS OLD.verified_at
+          AND NEW.outage IS OLD.outage
+          AND NEW.outage_at IS OLD.outage_at
+          AND NEW.updates IS OLD.updates
+          AND NEW.updates_at IS OLD.updates_at
+          AND NEW.updated IS OLD.updated)
+      BEGIN
+        UPDATE metadata SET value=lower(hex(randomblob(16)))
+          WHERE key='contact_export_revision';
+      END`);
     this.run(`CREATE TABLE IF NOT EXISTS contact_verifications (
       uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL, salt TEXT NOT NULL,
       code_hash TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)`);
