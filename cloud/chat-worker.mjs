@@ -95,6 +95,7 @@ export class RelayWorkspace extends DurableObject {
       defer:promise=>this.ctx.waitUntil(promise)});
     this.#api = createApi({
       store, baseUrl:origin, demo, poll:true, business,conversationAttachments:community.operatorAttachments,
+      operatorArticles:community.operatorArticles,
       siteOwnerEmail:demo ? '' : this.env.SITE_OWNER_EMAIL,
       extensions:[community,delivery.extension,{
         revised:({room,uid})=>this.#broadcast(room,uid),

@@ -81,7 +81,7 @@ const cookieValue = (req, name) => (req.headers.cookie || '').split(';').map(v =
 export function createApi({
   store, baseUrl, demo = false, poll = false, workspaceCode = '', settings = {},
   providers = makeProviders(settings), sendMail, contactCodeKey = secret(), operatorBootstrapCode = '',
-  roomPasswordKey, smsSettings, emailSettings, siteOwnerEmail='', business, conversationAttachments,
+  roomPasswordKey, smsSettings, emailSettings, siteOwnerEmail='', business, conversationAttachments,operatorArticles,
   extension, extensions = []
 }) {
   const base = new URL(baseUrl);
@@ -111,7 +111,8 @@ export function createApi({
     isRoomPaused:siteOwner.isGroupPaused});
   const hooks = [roomAccess.extension,...requestedHooks,linkCards.extension,privateQuotes.extension];
   const operations = createOperations({store,baseUrl,demo,poll,bootstrapCode:operatorBootstrapCode,
-    roomAccess,business,businessSettings,conversationAttachments,siteOwnerInvites:siteOwner.businessInvites});
+    roomAccess,business,businessSettings,conversationAttachments,operatorArticles,siteOwnerInvites:siteOwner.businessInvites,
+    isBusinessPaused:siteOwner.isBusinessPaused});
   business?.setPauseGuard?.(siteOwner.isBusinessPaused);
   business?.setPublisher?.(publishMessages);
   const sms = createSmsAuth({store,settings:smsSettings,baseUrl,demo,poll});

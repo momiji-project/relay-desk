@@ -14,6 +14,7 @@ const priorities=[1,2,3,4,5];
 let campaignAudience;
 let contentRevision=0;
 let inviteVerificationSequence=0;
+let articlesDialogSequence=0;
 const $=id=>document.getElementById(id);
 const el=(tag,attrs={},...children)=>{
   const out=document.createElement(tag);
@@ -233,8 +234,9 @@ function groupsView(){
     const card=el('div',{class:'item-card','data-overview-room':group.id});
     card.append(tx('span','#',{class:'item-icon','aria-hidden':'true'}),
       el('span',{class:'item-copy'},tx('b',group.title),tx('small',group.description||'説明はありません')),
-      el('span',{class:'item-meta'},priorityTag(group),group.locked?tx('span','パスワード',{class:'lock-badge'}):tx('span','誰でも参加'),tx('span',(group.members??0)+'人'),
+      el('span',{class:'item-meta group-card-actions'},priorityTag(group),group.locked?tx('span','パスワード',{class:'lock-badge'}):tx('span','誰でも参加'),tx('span',(group.members??0)+'人'),
         el('button',{type:'button',class:'secondary-button',click:()=>openThread(group,'group')},document.createTextNode('会話を開く')),
+        el('button',{type:'button',class:'secondary-button',click:()=>articlesDialog(group)},document.createTextNode('作品案内')),
         el('button',{type:'button',class:'secondary-button',click:()=>inviteDialog(group)},document.createTextNode('招待'))));
     return card;
   })):filter ? empty('条件に一致するグループはありません','重要度を変えて検索してください。') :
@@ -304,6 +306,183 @@ function openDialog(title,...children){
   if(!$('dialog').open)$('dialog').showModal();$('dialog-body').querySelector('input,textarea,button')?.focus();
 }
 function closeDialog(){if($('dialog').open)$('dialog').close();}
+function articleTarget(value){
+  try{
+    const target=new URL(value);
+    return target.protocol==='https:'&&!target.username&&!target.password&&!target.port?target:null;
+  }catch{return null;}
+}
+function articleDestination(item,target){
+  const host=target?.hostname.replace(/^www\./,'')||'外部サイト';
+  const provider=typeof item.provider==='string'?item.provider.trim():'';
+  return provider && provider.toLowerCase()!==host.toLowerCase()?provider+' · '+host:host;
+}
+function articlesDialog(group){
+  const accountId=state.selected;
+  const roomId=group.id;
+  const sequence=++articlesDialogSequence;
+  const path='/accounts/'+encodeURIComponent(accountId)+'/groups/'+encodeURIComponent(roomId)+'/articles';
+  const shell=el('section',{class:'business-articles','aria-busy':'true'});
+  const isCurrent=()=>sequence===articlesDialogSequence && state.selected===accountId && $('dialog').open && shell.isConnected;
+  let loading=false;
+  let items=[];
+  let canManage=false;
+  let publishingPaused=false;
+  let primaryField;
+  const pendingWithdrawals=new Set();
+  const withdrawalErrors=new Map();
+
+  function restoreArticleFocus(list,target){
+    if(!target)return;
+    queueMicrotask(()=>{
+      if(!isCurrent()||!list.isConnected)return;
+      const rows=[...list.querySelectorAll('[data-article-id]')];
+      const row=target.id?rows.find(candidate=>candidate.dataset.articleId===target.id):rows[target.index]||rows.at(-1);
+      const control=target.id
+        ? row?.querySelector('button:not(:disabled),a[href]')
+        : row?.querySelector('a[href],button:not(:disabled)');
+      (control||primaryField||$('dialog-close')).focus();
+    });
+  }
+  function renderItems(list,focusTarget){
+    list.replaceChildren();
+    if(!items.length){
+      list.append(tx('p','登録された作品案内はありません。',{class:'business-article-empty'}));
+      restoreArticleFocus(list,focusTarget);
+      return;
+    }
+    for(const item of items){
+      const target=articleTarget(item.url);
+      const href=target?.href;
+      const copy=el('span',{class:'business-article-copy'},
+        tx('b',item.title||'タイトル未設定'),tx('small','案内先 · '+articleDestination(item,target)));
+      const destination=href
+        ? el('a',{class:'business-article-link',href,target:'_blank',rel:'noopener noreferrer','aria-label':(item.title||'作品')+'を案内先で開く'},copy)
+        : el('span',{class:'business-article-link unavailable','aria-label':'案内先URLを利用できません'},copy);
+      const actionStatus=tx('span','',{class:'business-article-action-status','aria-live':'polite'});
+      const itemKey=String(item.id);
+      const row=el('article',{class:'business-article-row','data-article-id':itemKey},destination);
+      if(canManage){
+        const withdrawing=pendingWithdrawals.has(itemKey);
+        actionStatus.textContent=withdrawing?'掲載を取り下げています…':withdrawalErrors.get(itemKey)||'';
+        const withdraw=el('button',{type:'button',class:'secondary-button business-article-withdraw',
+          'aria-label':(item.title||'作品')+'の掲載を取り下げる',disabled:withdrawing},'掲載を取り下げる');
+        withdraw.addEventListener('click',async()=>{
+          if(pendingWithdrawals.has(itemKey)||!isCurrent())return;
+          pendingWithdrawals.add(itemKey);
+          withdrawalErrors.delete(itemKey);
+          withdraw.disabled=true;
+          actionStatus.textContent='掲載を取り下げています…';
+          try{
+            await api(path+'/'+encodeURIComponent(item.id),'PATCH',{remove:true});
+            if(!isCurrent())return;
+            const index=items.findIndex(candidate=>candidate.id===item.id);
+            items=items.filter(candidate=>candidate.id!==item.id);
+            pendingWithdrawals.delete(itemKey);
+            renderItems(list,{index:Math.max(0,index)});
+            toast('作品案内の掲載を取り下げました。');
+          }catch(error){
+            if(isCurrent()){
+              pendingWithdrawals.delete(itemKey);
+              withdrawalErrors.set(itemKey,error.message);
+              renderItems(list,{id:itemKey});
+            }
+          }
+        });
+        row.append(el('div',{class:'business-article-action'},withdraw,actionStatus));
+      }
+      list.append(row);
+    }
+  }
+
+  function renderLoaded(){
+    shell.setAttribute('aria-busy','false');
+    const list=el('div',{class:'business-article-list','aria-live':'polite'});
+    const content=[
+      tx('p','「'+group.title+'」の参加者へ案内する作品・有料記事のリンクを管理します。外部ページの内容は自動取得しません。',{class:'business-article-intro'}),
+      list
+    ];
+    renderItems(list);
+    if(publishingPaused){
+      content.splice(1,0,tx('p','公式配信の停止中は、新しい作品を登録できません。',{class:'business-article-permission'}));
+    }
+    if(canManage&&!publishingPaused){
+      const title=el('input',{type:'text',maxlength:'100',required:true,autocomplete:'off'});
+      primaryField=title;
+      const url=el('input',{type:'url',maxlength:'2000',required:true,placeholder:'https://'});
+      const formError=tx('p','',{class:'error-message','aria-live':'polite',hidden:true});
+      const submit=el('button',{type:'submit',class:'primary-button'},'登録する');
+      const form=el('form',{class:'stack business-article-form'},
+        tx('b','新しい作品を案内'),
+        el('label',{},document.createTextNode('作品タイトル'),title),
+        el('label',{},document.createTextNode('作品URL'),url),
+        formError,
+        el('div',{class:'dialog-actions'},submit));
+      let saving=false;
+      let registered=false;
+      form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        if(saving||!isCurrent())return;
+        saving=true;
+        registered=false;
+        formError.hidden=true;
+        busy(form,true);
+        try{
+          const result=await api(path,'POST',{title:title.value.trim(),url:url.value.trim()});
+          if(!isCurrent())return;
+          if(result?.article)items=[result.article,...items.filter(item=>item.id!==result.article.id)];
+          title.value='';
+          url.value='';
+          renderItems(list);
+          registered=true;
+          toast('作品案内を登録しました。');
+        }catch(error){
+          if(isCurrent())fail(formError,error);
+        }finally{
+          saving=false;
+          if(isCurrent()){
+            busy(form,false);
+            if(registered)title.focus();
+          }
+        }
+      });
+      content.push(form);
+    }
+    if(!canManage){
+      content.splice(1,0,tx('p','閲覧権限で表示しています。追加・撤回はオーナーまたは管理者が行えます。',{class:'business-article-permission'}));
+    }
+    shell.replaceChildren(...content);
+  }
+
+  async function load(){
+    if(loading||!isCurrent())return;
+    loading=true;
+    shell.setAttribute('aria-busy','true');
+    shell.replaceChildren(tx('p','作品案内を読み込んでいます…',{class:'loading','aria-live':'polite'}));
+    try{
+      const result=await api(path);
+      if(!isCurrent())return;
+      const active=document.activeElement;
+      const shouldFocus=$('dialog').contains(active)&&!active.matches('button,a,input,textarea,select');
+      items=Array.isArray(result?.items)?result.items:[];
+      canManage=Boolean(result?.canManage);
+      publishingPaused=Boolean(result?.publishingPaused);
+      renderLoaded();
+      if(shouldFocus)queueMicrotask(()=>{
+        if(!isCurrent())return;
+        (primaryField||shell.querySelector('.business-article-link[href]')||$('dialog-close')).focus();
+      });
+    }catch(error){
+      if(!isCurrent())return;
+      shell.setAttribute('aria-busy','false');
+      const retry=el('button',{type:'button',class:'secondary-button',click:()=>void load()},'再読み込み');
+      shell.replaceChildren(tx('p',error.message,{class:'error-message','aria-live':'polite'}),retry);
+    }finally{loading=false;}
+  }
+
+  openDialog('作品案内',shell);
+  void load();
+}
 function accountDialog(){
   const name=el('input',{type:'text',maxlength:'50',required:true,placeholder:'例　TowaNote 公式'});
   const form=el('form',{class:'stack'},el('label',{},document.createTextNode('運営アカウント名'),name));

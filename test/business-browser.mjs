@@ -52,6 +52,67 @@ try {
   await button(join,'参加する').click();
   await member.getByRole('heading',{name:groupName,level:1}).waitFor();
 
+  const details=member.locator('#details');
+  if (!await details.isVisible()) await member.locator('.detail-trigger').click();
+  await details.getByRole('tab',{name:'作品',exact:true}).click();
+  const sample=details.getByRole('link',{name:/サンプル記事の購読を体験/});
+  await sample.waitFor();
+  const openedPublishers=[];
+  context.on('request',request=>{
+    if (new URL(request.url()).hostname==='codoc.jp') openedPublishers.push(request.url());
+  });
+  await manager.setViewportSize({width:390,height:844});
+  await button(group,'作品案内').click();
+  const works=manager.getByRole('dialog',{name:'作品案内',exact:true});
+  const title=field(works,'作品タイトル');
+  const workUrl=field(works,'作品URL');
+  const work='グループ参加者向けの公開確認';
+  const publisher='https://codoc.jp/sites/towanote-test/posts/fixture';
+  await title.fill(work);
+  assert.equal(await works.evaluate(node=>node.getBoundingClientRect().width<=innerWidth &&
+    node.scrollWidth<=node.clientWidth),true);
+  await workUrl.fill('https://example.com/unapproved-publisher');
+  await button(works,'登録する').click();
+  await works.getByText('登録済みの販売サービスのHTTPSリンクを入力してください。',{exact:true}).waitFor();
+  assert.equal(await title.inputValue(),work);
+  await workUrl.fill(publisher);
+  await button(works,'登録する').click();
+  await works.getByText(work,{exact:true}).waitFor();
+  const published=details.getByRole('link',{name:new RegExp(work)});
+  await member.bringToFront();
+  await published.waitFor({timeout:20_000});
+  assert.equal(await published.getAttribute('href'),publisher);
+  assert.equal(await published.getAttribute('rel'),'noopener noreferrer');
+  assert.equal(await sample.count(),0);
+
+  const owner=await context.newPage();
+  await owner.goto(origin+demoPrefix+'/owner');
+  await button(owner,'テスト管理画面を開く').click();
+  await button(owner,'Businessアカウント').click();
+  const ownerAccount=owner.getByRole('row').filter({hasText:'TowaNote 公式'});
+  async function setPublicationPause(action) {
+    await button(ownerAccount,'TowaNote 公式の公式配信を'+action).click();
+    const confirmation=owner.getByRole('dialog');
+    await field(confirmation,'操作理由').fill('作品案内の権限確認');
+    await button(confirmation,'確定').click();
+    await ownerAccount.getByText(action==='停止'?'停止中':'有効',{exact:true}).waitFor();
+  }
+  await setPublicationPause('停止');
+  await button(dialog,'閉じる').click();
+  await button(group,'作品案内').click();
+  await works.getByText('公式配信の停止中は、新しい作品を登録できません。',{exact:true}).waitFor();
+  assert.equal(await button(works,'登録する').count(),0);
+  await button(works,work+'の掲載を取り下げる').click();
+  await works.getByText(work,{exact:true}).waitFor({state:'hidden'});
+  await member.bringToFront();
+  await published.waitFor({state:'hidden',timeout:20_000});
+  assert.deepEqual(openedPublishers,[]);
+  await button(dialog,'閉じる').click();
+  await setPublicationPause('再開');
+  await owner.close();
+  await manager.setViewportSize({width:1280,height:850});
+  console.log('Business work links: publisher validation, draft retention, live member updates, withdrawal during owner pause and mobile layout passed.');
+
   await button(manager,'リッチメニュー').click();
   await field(manager,'レイアウト').selectOption('banner');
   const first=manager.getByRole('group',{name:'エリア A',exact:true});

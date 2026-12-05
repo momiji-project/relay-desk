@@ -659,6 +659,43 @@ try {
   await details.getByRole('tab',{name:'作品'}).click();
   const sample = details.getByRole('link',{name:/サンプル記事の購読を体験/});
   await sample.waitFor();
+  await desktop.bringToFront();
+  const articleEndpoint=url+'/api/rooms/general/articles';
+  const oldListReady=Promise.withResolvers();
+  const releaseOldList=Promise.withResolvers();
+  await desktop.route(articleEndpoint,async route=>{
+    const previousList=await route.fetch();
+    oldListReady.resolve();
+    await releaseOldList.promise;
+    await route.fulfill({response:previousList});
+  },{times:1});
+  await details.getByRole('tab',{name:'概要',exact:true}).click();
+  await details.getByRole('tab',{name:'作品',exact:true}).click();
+  await oldListReady.promise;
+  const articleDraft=details.getByRole('textbox',{name:'作品タイトル',exact:true});
+  await articleDraft.fill('手元に残す入力途中の作品名');
+  let article;
+  try {
+    const refresh=Promise.all(['members','pins','messages'].map(resource=>
+      desktop.waitForResponse(response=>new URL(response.url()).pathname==='/api/rooms/general/'+resource)));
+    const articleWrite=await desktop.request.post(articleEndpoint,{
+      headers:{Origin:url},data:{title:'別の端末で登録した試験作品',url:'https://codoc.jp/sites/towanote-test/posts/member-fixture'}
+    });
+    assert.equal(articleWrite.status(),201);
+    ({article}=await articleWrite.json());
+    await refresh;
+    await desktop.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  } finally {
+    releaseOldList.resolve();
+  }
+  const publishedWork=details.getByRole('link',{name:/別の端末で登録した試験作品/});
+  await publishedWork.waitFor();
+  assert.equal(await articleDraft.inputValue(),'手元に残す入力途中の作品名');
+  assert.equal(await articleDraft.evaluate(input=>document.activeElement===input),true);
+  const removeWork=await desktop.request.patch(articleEndpoint+'/'+article.id,{headers:{Origin:url},data:{remove:true}});
+  assert.equal(removeWork.status(),200);
+  await sample.waitFor();
+  assert.equal(await publishedWork.count(),0);
   await details.getByText('作品ページへ進む流れを試せます。サンプルでは購入や購読登録は行われません。',{exact:true}).waitFor();
   assert.equal(new URL(await sample.getAttribute('href'),url).pathname,'/demo-article');
   await details.getByText(/体験用・決済なし/).waitFor();

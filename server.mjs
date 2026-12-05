@@ -79,6 +79,7 @@ export function createApp({dbFile,baseUrl,demo=false,media,extensions=[],sendMai
   const business = createBusiness({store,media:assetMedia,demo});
   const delivery = createNotifications({store,baseUrl,sendMail,vapid});
   const api = createApi({store,baseUrl,demo,sendMail,business,conversationAttachments:community.operatorAttachments,
+    operatorArticles:community.operatorArticles,
     extensions:[community,delivery.extension,...extensions],...options});
   let scheduleTimer = null;
   let scheduleRunning = false;

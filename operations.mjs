@@ -80,7 +80,7 @@ function cleanPassword(value,requireThat) {
 
 export function createOperations({
   store,baseUrl,demo=false,poll=false,bootstrapCode='',roomAccess,rooms=roomAccess,business,businessSettings,
-  conversationAttachments,siteOwnerInvites
+  conversationAttachments,operatorArticles,siteOwnerInvites,isBusinessPaused=()=>false
 }={}) {
   prepare(store);
   const workflow=createBusinessWorkflow({store});
@@ -193,6 +193,12 @@ export function createOperations({
     const current=operatorFor(req);
     requireThat(current?.id===expected,401,'運営画面へ再度ログインしてください。');
     return current;
+  }
+  function articleAccess(account,room,operator,requireThat) {
+    const member=requireMembership(account,operator,requireThat);
+    requireThat(store.get(`SELECT 1 FROM operator_groups g JOIN rooms r ON r.id=g.room
+      WHERE g.account=? AND g.room=? AND r.kind='room'`,account,room),404,'ルームが見つかりません。');
+    return member;
   }
   function conversationStillAuthorized(req,expected,account,room,writable=false) {
     if(operatorFor(req)?.id!==expected) return false;
@@ -379,6 +385,39 @@ export function createOperations({
         if(method==='GET') throttle('operator-attachment-read:'+operator.id,240);
         await conversationAttachments.serve(room,file,{...context,
           stillAuthorized:()=>conversationStillAuthorized(req,operator.id,account,room)});
+        return true;
+      }
+      requireThat(false,404,'指定された操作は見つかりません。');
+    }
+    const articleMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/groups\/([\w-]{1,64})\/articles(?:\/([0-9a-f-]{36}))?$/);
+    if(articleMatch) {
+      const [,account,room,articleId]=articleMatch;
+      let member=articleAccess(account,room,operator.id,requireThat);
+      const canManage=elevated.has(member.role);
+      requireThat(operatorArticles,503,'作品案内は準備中です。');
+      if(method==='GET'&&!articleId) {
+        const publishingPaused=isBusinessPaused(account);
+        json(res,200,{items:operatorArticles.list(room),canManage,
+          ...(publishingPaused?{publishingPaused:true}:{})});
+        return true;
+      }
+      requireThat(canManage,403,'この操作を行う権限がありません。');
+      if((method==='POST'&&!articleId)||(method==='PATCH'&&articleId)) {
+        const data=await input(req);
+        currentAgain(req,operator.id,requireThat);
+        member=articleAccess(account,room,operator.id,requireThat);
+        requireThat(elevated.has(member.role),403,'この操作を行う権限がありません。');
+        if(method==='POST') {
+          requireThat(!isBusinessPaused(account),409,'このビジネスの作品公開は一時停止中です。');
+          const article=operatorArticles.create(room,data,requireThat);
+          notify(room,member.shadow_uid);
+          json(res,201,{article});
+          return true;
+        }
+        requireThat(data.remove===true,400,'削除する作品案内を確認してください。');
+        operatorArticles.remove(room,articleId,requireThat);
+        notify(room,member.shadow_uid);
+        json(res,200,{ok:true});
         return true;
       }
       requireThat(false,404,'指定された操作は見つかりません。');

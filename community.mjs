@@ -368,12 +368,36 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
       message.room,businessPolicy.official.id,mid)) count++;
     return {kind:message.kind,count:count>=3 ? count : null,people};
   }
+  const describeArticle = row => ({...row,
+    provider:new URL(row.url).hostname.replace(/^www\./,'')==='codoc.jp'?'codoc':'外部サイト',preview:false});
+  const operatorArticles = {
+    list(room) {
+      return store.all('SELECT id,title,url FROM room_articles WHERE room=? ORDER BY created DESC LIMIT 40',room)
+        .map(describeArticle);
+    },
+    create(room,data,requireThat) {
+      const title = cleanText(data.title,100,requireThat);
+      const whole = cleanText(data.url,2000,requireThat);
+      let url;
+      try { url = new URL(whole); } catch { /* A malformed URL is rejected below. */ }
+      requireThat(url?.protocol==='https:' && !url.username && !url.password && !url.port && publisherHosts.has(url.hostname),
+        400,'登録済みの販売サービスのHTTPSリンクを入力してください。');
+      requireThat(store.get('SELECT count(*) AS n FROM room_articles WHERE room=?',room).n<40,409,'作品案内の上限に達しました。');
+      requireThat(!store.get('SELECT id FROM room_articles WHERE room=? AND url=?',room,url.href),409,
+        'このリンクはすでに登録されています。');
+      return describeArticle(store.get('INSERT INTO room_articles VALUES (?,?,?,?,?) RETURNING id,title,url',
+        randomUUID(),room,title,url.href,now()));
+    },
+    remove(room,articleId,requireThat) {
+      const item = store.get('DELETE FROM room_articles WHERE room=? AND id=? RETURNING id',room,articleId);
+      requireThat(item,404,'作品案内を表示できません。');
+    }
+  };
   function articles(room,member,articleId,{method,user,data,res,json,requireThat,notify}) {
     requireThat(member.kind==='room',404,'作品案内を表示できません。');
     const canManage = member.owner===user.id;
-    const describe = row => ({...row,provider:new URL(row.url).hostname.replace(/^www\./,'')==='codoc.jp'?'codoc':'外部サイト',preview:false});
     if (method === 'GET' && !articleId) {
-      const items = store.all('SELECT id,title,url FROM room_articles WHERE room=? ORDER BY created DESC LIMIT 40',room).map(describe);
+      const items = operatorArticles.list(room);
       if (demo && !items.length && baseUrl) items.push({
         id:'sample-article',title:'サンプル記事の購読を体験',url:new URL('/demo-article',baseUrl).href,provider:'codoc連携の見本',preview:true
       });
@@ -382,24 +406,13 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     }
     requireThat(canManage,403,'ルーム管理者が作品案内を変更できます。');
     if (method === 'POST' && !articleId) {
-      const title = cleanText(data.title,100,requireThat);
-      const whole = cleanText(data.url,2000,requireThat);
-      let url;
-      try { url = new URL(whole); } catch { /* A malformed URL is rejected below. */ }
-      requireThat(url?.protocol==='https:' && !url.username && !url.password && !url.port && publisherHosts.has(url.hostname),
-        400,'登録済みの販売サービスのHTTPSリンクを入力してください。');
-      requireThat(store.get('SELECT count(*) AS n FROM room_articles WHERE room=?',room).n<40,409,'作品案内の上限に達しました。');
-      const duplicate = store.get('SELECT id FROM room_articles WHERE room=? AND url=?',room,url.href);
-      requireThat(!duplicate,409,'このリンクはすでに登録されています。');
-      const item = store.get('INSERT INTO room_articles VALUES (?,?,?,?,?) RETURNING id,title,url',
-        randomUUID(),room,title,url.href,now());
+      const item = operatorArticles.create(room,data,requireThat);
       notify(room,user.id);
-      json(res,201,{article:describe(item)});
+      json(res,201,{article:item});
       return true;
     }
     if (method === 'PATCH' && articleId && data.remove === true) {
-      const item = store.get('DELETE FROM room_articles WHERE room=? AND id=? RETURNING id',room,articleId);
-      requireThat(item,404,'作品案内を表示できません。');
+      operatorArticles.remove(room,articleId,requireThat);
       notify(room,user.id);
       json(res,200,{ok:true});
       return true;
@@ -489,6 +502,6 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     attachmentsEnabled:!!media,
     attachmentMaxBytes:allowedBytes
   };
-  return {raw,route,preparePost,recordPost,edited,deleted,decorate,sweep,operatorAttachments,
+  return {raw,route,preparePost,recordPost,edited,deleted,decorate,sweep,operatorAttachments,operatorArticles,
     sessionFlags:{attachmentsEnabled:!!media,attachmentMaxBytes:allowedBytes}};
 }

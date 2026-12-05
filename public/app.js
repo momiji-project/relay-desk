@@ -135,6 +135,7 @@ function setDetailsOpen(open) {
   if (open) {
     renderDetails();
     revalidateSharedLinks();
+    refreshVisibleArticles();
   }
 }
 function closeDetails() {
@@ -638,15 +639,18 @@ async function preferences(values) {
 }
 function detailTabs() {
   const tabs = [['about','概要','info'],['shared','共有','image'],['articles','作品','external'],['note','ノート','note'],['tasks','タスク','tasks']];
+  const hasWorks=currentRoom()?.kind==='room';
+  const available=hasWorks ? tabs : tabs.filter(([id])=>id!=='articles');
   const select = id => {
     state.detailTab = id;
     renderDetails();
     if (id==='shared') revalidateSharedLinks();
     if (id==='tasks' && state.tasks.get(state.current)?.items) void loadTasks(state.current);
+    if (id==='articles') refreshVisibleArticles();
   };
-  const host=e('div',{class:'detail-tabs',role:'tablist','aria-label':'会話の情報'},...tabs.map(([id,label,svg]) =>
+  const host=e('div',{class:hasWorks?'detail-tabs':'detail-tabs detail-tabs-direct',role:'tablist','aria-label':'会話の情報'},...available.map(([id,label,svg]) =>
     button(label,() => select(id),{icon:svg,class:'detail-tab'+(state.detailTab===id?' active':''),role:'tab','data-tab':id,tabindex:state.detailTab===id?'0':'-1','aria-selected':String(state.detailTab===id)})));
-  bindTabKeys(host,tabs.map(item=>item[0]),select);
+  bindTabKeys(host,available.map(item=>item[0]),select);
   return host;
 }
 function bindTabKeys(host,ids,activate) {
@@ -898,32 +902,94 @@ async function loadTasks(room) {
     $('details').querySelector('.task-list')?.replaceChildren(...taskRows(room,record));
   }
 }
+function articleRows(room,record) {
+  if (!record?.items) return [record?.error ?
+    e('div',{class:'empty-panel'},e('b',{},'作品案内を読み込めませんでした'),
+      button('もう一度試す',()=>void loadArticles(room),{class:'button'})) :
+    empty('作品案内を読み込んでいます…')];
+  if (!record.items.length) return [empty('掲載中の作品はありません。')];
+  return record.items.map(item=>{
+    const link=e('a',{class:'article-card',href:item.url,target:'_blank',rel:'noopener noreferrer'},e('span',{class:'article-provider'},item.provider || '外部サイト'),e('b',{},item.title),e('small',{},item.preview?'体験用・決済なし':'販売サイトで見る'),e('span',{icon:'external'}));
+    const row=e('div',{class:'article-row','data-article-id':item.id},link);
+    if (record.canManage && !item.preview) row.append(button('案内から削除',call(async event=>{
+      const control=event.currentTarget;
+      control.disabled=true;
+      try {
+        await api('/api/rooms/'+room+'/articles/'+item.id,'PATCH',{remove:true});
+        reviseArticles(room,items=>items.filter(article=>article.id!==item.id));
+      } finally { control.disabled=false; }
+    }),{class:'article-remove'}));
+    return row;
+  });
+}
+function memberArticleForm(room) {
+  const title=e('input',{maxlength:100,required:true,placeholder:'作品タイトル','aria-label':'作品タイトル'});
+  const url=e('input',{type:'url',required:true,placeholder:'https://…','aria-label':'作品URL'});
+  const submit=e('button',{class:'button primary',type:'submit'},'追加');
+  const form=e('form',{class:'article-form'},e('h3',{},'作品案内を追加'),title,url,submit);
+  form.addEventListener('submit',call(async event=>{
+    event.preventDefault();
+    if (submit.disabled) return;
+    const enteredTitle=title.value;
+    const enteredUrl=url.value;
+    submit.disabled=true;
+    try {
+      const {article}=await api('/api/rooms/'+room+'/articles','POST',{title:enteredTitle.trim(),url:enteredUrl.trim()});
+      if (title.value===enteredTitle && url.value===enteredUrl) form.reset();
+      reviseArticles(room,items=>[article,...items.filter(item=>!item.preview && item.id!==article.id)]);
+      toast('作品案内を追加しました。');
+    } finally { submit.disabled=false; }
+  }));
+  return form;
+}
 function detailsArticles(room) {
   const record=state.articles.get(room.id);
   if (!record) queueMicrotask(()=>void loadArticles(room.id));
-  const articleRows=record?.items?.map(item=>{
-    const link=e('a',{class:'article-card',href:item.url,target:'_blank',rel:'noopener noreferrer'},e('span',{class:'article-provider'},item.provider || '外部サイト'),e('b',{},item.title),e('small',{},item.preview?'体験用・決済なし':'販売サイトで見る'),e('span',{icon:'external'}));
-    const row=e('div',{class:'article-row'},link);
-    if (record.canManage && !item.preview) row.append(button('案内から削除',call(async()=>{await api('/api/rooms/'+room.id+'/articles/'+item.id,'PATCH',{remove:true});record.items=record.items.filter(article=>article.id!==item.id);renderDetails();}),{class:'article-remove'}));
-    return row;
-  }) || [empty('作品案内を読み込んでいます…')];
-  const list=e('div',{class:'article-list'},...articleRows);
-  if (record?.canManage) {
-    const title=e('input',{maxlength:100,required:true,placeholder:'作品タイトル','aria-label':'作品タイトル'});
-    const url=e('input',{type:'url',required:true,placeholder:'https://…','aria-label':'作品URL'});
-    const form=e('form',{class:'article-form'},e('h3',{},'作品案内を追加'),title,url,e('button',{class:'button primary',type:'submit'},'追加'));
-    form.addEventListener('submit',call(async event=>{event.preventDefault();const {article}=await api('/api/rooms/'+room.id+'/articles','POST',{title:title.value.trim(),url:url.value.trim()});record.items.push(article);renderDetails();toast('作品案内を追加しました。');}));
-    list.append(form);
-  }
+  const list=e('div',{class:'article-list','aria-live':'polite',tabindex:'-1'},...articleRows(room.id,record));
   const intro=state.session?.demo
     ? '作品ページへ進む流れを試せます。サンプルでは購入や購読登録は行われません。'
     : 'クリエイターが登録した作品の一覧です。購入や決済はリンク先のサービスで行います。';
-  return e('div',{class:'details-pane',role:'tabpanel'},e('p',{class:'pane-intro'},intro),list);
+  return e('div',{class:'details-pane',role:'tabpanel'},e('p',{class:'pane-intro'},intro),list,
+    record?.canManage ? memberArticleForm(room.id) : null);
 }
-async function loadArticles(room) {
-  try { state.articles.set(room,await api('/api/rooms/'+room+'/articles')); }
-  catch { state.articles.set(room,{items:[],canManage:false}); }
-  if (room===state.current && state.detailTab==='articles') renderDetails();
+function refreshVisibleArticles() {
+  if (state.detailsOpen && state.detailTab==='articles' && currentRoom()?.kind==='room') void loadArticles(state.current,true);
+}
+function reviseArticles(room,change) {
+  const previous=state.articles.get(room);
+  if (!previous?.items) return;
+  updateArticleView(room,previous,{items:change(previous.items),canManage:previous.canManage});
+  if (previous.refreshAgain && room===state.current) refreshVisibleArticles();
+}
+async function loadArticles(room,refresh=false) {
+  const previous=state.articles.get(room);
+  if (previous?.loading) {
+    if (refresh) previous.refreshAgain=true;
+    return;
+  }
+  const pending={...previous,loading:true,refreshAgain:false};
+  state.articles.set(room,pending);
+  let record;
+  try { record=await api('/api/rooms/'+room+'/articles'); }
+  catch { record={items:pending.items,canManage:pending.canManage,error:true}; }
+  if (state.articles.get(room)!==pending) return;
+  updateArticleView(room,previous,record);
+  if (pending.refreshAgain && room===state.current) refreshVisibleArticles();
+}
+function updateArticleView(room,previous,record) {
+  state.articles.set(room,record);
+  if (room!==state.current || !state.detailsOpen || state.detailTab!=='articles') return;
+  const list=$('details').querySelector('.article-list');
+  if (!list || previous?.canManage!==record.canManage) { renderDetails(); return; }
+  if (JSON.stringify(previous?.items)===JSON.stringify(record.items) && previous?.error===record.error) return;
+  const active=document.activeElement;
+  const selected=list.contains(active) && active.closest('[data-article-id]');
+  list.replaceChildren(...articleRows(room,record));
+  if (selected) {
+    const selector=active.tagName==='BUTTON'?'button':'a';
+    const replacement=[...list.querySelectorAll('[data-article-id]')].find(row=>row.dataset.articleId===selected.dataset.articleId);
+    (replacement?.querySelector(selector) || list).focus({preventScroll:true});
+  }
 }
 function renderDetails() {
   const room=currentRoom();
@@ -1881,6 +1947,7 @@ async function selectRoom(id, target) {
   if (state.current !== id) remember();
   const generation = ++state.generation;
   state.current = id || null;
+  if (state.detailTab==='articles' && currentRoom()?.kind!=='room') state.detailTab='about';
   state.jump = !!target;
   state.rows = [];
   state.members = [];
@@ -1892,6 +1959,7 @@ async function selectRoom(id, target) {
   renderNav();
   renderHeader();
   renderDetails();
+  refreshVisibleArticles();
   renderAnnouncement();
   renderComposer(true);
   resetBusinessMenu();
@@ -1956,6 +2024,7 @@ async function refresh() {
     renderAnnouncement();
     if (state.detailTab==='about') renderDetails();
     else if (state.detailTab==='tasks') void loadTasks(room.id);
+    else if (state.detailTab==='articles') refreshVisibleArticles();
   } finally {
     refreshBusy = false;
     if (refreshAgain) { refreshAgain = false; requestRefresh(); }

@@ -37,7 +37,7 @@ async function scenario(t,options) {
   const operator = makeVisitor();
   assert.equal((await operator('/api/manage/demo','POST',{username:'admin',password:'0000'})).status,200);
   const accounts = (await operator('/api/manage/accounts')).result.accounts;
-  return {url,operator,account:accounts[0].id,demo,makeVisitor};
+  return {url,operator,account:accounts[0].id,accounts,demo,makeVisitor};
 }
 
 test('配信確認は対象集合に固定され、購読停止後の古い確認では送信しない',async t => {
@@ -178,6 +178,54 @@ test('アカウント境界・一般DM境界・画像の受信者境界を越え
   assert.equal((await operator(endpoint+'/'+groupDraft.id+'/send','POST',{token:groupPreview.result.token})).status,409);
 });
 
+test('Business作品案内はアカウント境界・停止状態・URL制約を守り利用者側へ反映する',async t => {
+  const temp=await mkdtemp(join(tmpdir(),'towanote-business-articles-'));
+  const dbFile=join(temp,'db.sqlite');
+  t.after(()=>rm(temp,{recursive:true,force:true}));
+  const {operator,account,accounts,demo}=await scenario(t,{dbFile});
+  const other=accounts.find(item=>item.id!==account).id;
+  const member=await demo('aki');
+  const outsider=await demo('nao');
+  const room=(await operator('/api/manage/accounts/'+account+'/groups','POST',{
+    title:'作品案内ルーム',description:''
+  })).result.room;
+  assert.equal((await member('/api/rooms/'+room+'/join','POST')).status,200);
+  const business='/api/manage/accounts/'+account+'/groups/'+room+'/articles';
+  const publicArticles='/api/rooms/'+room+'/articles';
+  assert.deepEqual((await operator(business)).result,{items:[],canManage:true});
+  assert.equal((await member(publicArticles)).result.items[0].id,'sample-article');
+  assert.equal((await operator(business,'POST',{title:'HTTP',url:'http://codoc.jp/items/1'})).status,400);
+  assert.equal((await operator(business,'POST',{title:'別ホスト',url:'https://example.test/items/1'})).status,400);
+  assert.equal((await operator(business,'POST',{title:'認証情報',url:'https://user:pass@codoc.jp/items/1'})).status,400);
+  const created=await operator(business,'POST',{title:'限定記事',url:'https://codoc.jp/items/1'});
+  assert.equal(created.status,201);
+  assert.equal(created.result.article.provider,'codoc');
+  assert.equal((await operator(business,'POST',{title:'重複',url:'https://codoc.jp/items/1'})).status,409);
+  assert.equal((await operator('/api/manage/accounts/'+other+'/groups/'+room+'/articles')).status,404);
+  assert.deepEqual((await member(publicArticles)).result.items.map(item=>item.id),[created.result.article.id]);
+
+  const database=new Store(dbFile,'demo');
+  try {
+    database.run('INSERT INTO site_owner_paused_groups VALUES (?,?,?)',room,'test',Date.now());
+    assert.equal((await outsider('/api/rooms/'+room+'/join','POST')).status,403);
+    assert.equal((await operator(business)).status,200);
+    const whileGroupPaused=await operator(business,'POST',{title:'停止中ルームの作品',url:'https://codoc.jp/items/2'});
+    assert.equal(whileGroupPaused.status,201);
+    assert.equal((await operator(business+'/'+whileGroupPaused.result.article.id,'PATCH',{remove:true})).status,200);
+    database.run('DELETE FROM site_owner_paused_groups WHERE room=?',room);
+    database.run('INSERT INTO site_owner_paused_businesses VALUES (?,?,?)',account,'test',Date.now());
+    assert.deepEqual((await operator(business)).result,{
+      items:[created.result.article],canManage:true,publishingPaused:true
+    });
+    assert.equal((await operator(business,'POST',{title:'停止中の新規作品',url:'https://codoc.jp/items/3'})).status,409);
+    assert.equal((await operator(business+'/'+created.result.article.id,'PATCH',{remove:true})).status,200);
+    database.run('DELETE FROM site_owner_paused_businesses WHERE account=?',account);
+  } finally { database.db.close(); }
+
+  assert.deepEqual((await operator(business)).result,{items:[],canManage:true});
+  assert.equal((await member(publicArticles)).result.items[0].id,'sample-article');
+});
+
 test('agentは配信設定を参照できるが変更・送信はできない',async t => {
   const bootstrap = 'TowaNote-business-owner-bootstrap';
   const {url,stop} = await fixture({demo:false,operatorBootstrapCode:bootstrap});
@@ -201,6 +249,10 @@ test('agentは配信設定を参照できるが変更・送信はできない',a
     body:'禁止される下書き',card:{},audience:{kind:'all-direct'}
   })).status,403);
   assert.equal((await agent(root+'/menu','PATCH',{items:[]})).status,403);
+  const room=(await owner(root+'/groups','POST',{title:'共同運用ルーム',description:''})).result.room;
+  const articles=root+'/groups/'+room+'/articles';
+  assert.deepEqual((await agent(articles)).result,{items:[],canManage:false});
+  assert.equal((await agent(articles,'POST',{title:'変更不可',url:'https://codoc.jp/items/agent'})).status,403);
 });
 
 test('公開デモの画像予約はアカウント単位の10MiB上限を競合前に確保する',async t => {

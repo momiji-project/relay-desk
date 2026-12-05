@@ -89,8 +89,67 @@ dialog{width:min(500px,calc(100% - 24px));max-height:calc(100dvh - 34px);padding
 .business-attachment-note { min-height:13px; margin:4px 1px 0; color:var(--quiet); font-size:9px; }
 .business-reply-actions { flex-wrap:wrap; justify-content:flex-end; align-self:end; }
 .business-attach { min-height:34px; }
+
+/* Curated work links shown to members of an official group. */
+.group-card-actions { flex-wrap:wrap; justify-content:flex-end; }
+.business-articles { display:grid; gap:14px; }
+.business-article-intro { margin:0; color:var(--muted); font-size:11px; line-height:1.75; }
+.business-article-permission {
+  margin:0;
+  padding:10px 12px;
+  color:#536256;
+  background:var(--green-soft);
+  border-radius:10px;
+  font-size:10px;
+  line-height:1.65;
+}
+.business-article-list { display:grid; gap:8px; }
+.business-article-empty {
+  margin:0;
+  padding:20px 12px;
+  color:var(--muted);
+  background:#fbfaf6;
+  border:1px dashed var(--line2);
+  border-radius:12px;
+  text-align:center;
+  font-size:11px;
+}
+.business-article-row {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:10px;
+  min-width:0;
+  padding:10px;
+  background:#fff;
+  border:1px solid var(--line);
+  border-radius:12px;
+}
+.business-article-link {
+  display:block;
+  min-width:0;
+  padding:4px;
+  color:var(--ink);
+  border-radius:8px;
+  text-decoration:none;
+}
+.business-article-link[href]:hover { background:var(--green-soft); }
+.business-article-link.unavailable { color:var(--muted); }
+.business-article-copy { display:grid; gap:4px; min-width:0; }
+.business-article-copy b,.business-article-copy small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.business-article-copy b { font-size:12px; }
+.business-article-copy small { color:var(--muted); font-size:9px; }
+.business-article-action { display:grid; justify-items:end; gap:3px; }
+.business-article-withdraw { min-height:34px; padding:6px 10px; }
+.business-article-action-status { max-width:150px; color:var(--danger); font-size:8px; line-height:1.4; text-align:right; }
+.business-article-form { padding-top:14px; border-top:1px solid var(--line); }
+.business-article-form>b { font-size:12px; }
 @media(max-width:560px){
   .reply-form { grid-template-columns:1fr; }
   .business-reply-actions { justify-content:flex-start; }
   .message { max-width:94%; }
+  .group-card-actions { justify-content:flex-start; }
+  .business-article-row { grid-template-columns:1fr; }
+  .business-article-action { justify-items:stretch; }
+  .business-article-action-status { max-width:none; text-align:left; }
 }
