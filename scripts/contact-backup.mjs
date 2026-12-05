@@ -1,15 +1,70 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const [action, pathname, origin] = process.argv.slice(2);
 const passphrase = process.env.RELAY_BACKUP_PASSPHRASE;
-if (!pathname || !['export','decrypt'].includes(action) || !passphrase || passphrase.length<16) {
-  throw new Error('Use export <encrypted-file> <https-origin> or decrypt <encrypted-file>. Set RELAY_BACKUP_PASSPHRASE (16 or more characters).');
+const usage = 'Use export <encrypted-file> <https-origin>, decrypt <encrypted-file>, or check <https-origin>.';
+if (!pathname || !['export','decrypt','check'].includes(action) ||
+    (action==='export' && !origin) ||
+    (action!=='check' && (!passphrase || passphrase.length<16))) {
+  throw new Error(usage+' Set RELAY_BACKUP_PASSPHRASE (16 or more characters) for export and decrypt.');
 }
 const key = salt => scryptSync(passphrase,salt,32,{N:32768,r:8,p:1,maxmem:64*1024*1024});
 const enc = bytes => bytes.toString('base64url');
 const dec = value => Buffer.from(value,'base64url');
+const productionOrigin = 'https://towanote.gurank.org';
+const credentialService = 'org.gurank.towanote.continuity-export';
+const credentialAccount = 'operator';
+const originError = () => new Error('A valid HTTPS origin without embedded credentials is required.');
+
+const exportEndpoint = rawOrigin => {
+  let base;
+  try { base = new URL(rawOrigin); }
+  catch { throw originError(); }
+  if (base.protocol!=='https:' || base.username || base.password) throw originError();
+  return new URL('/api/ops/contact-export',base);
+};
+
+const keychainCredential = endpoint => {
+  if (process.platform!=='darwin' || endpoint.origin!==productionOrigin) return '';
+  try {
+    return execFileSync('/usr/bin/security',[
+      'find-generic-password','-s',credentialService,'-a',credentialAccount,'-w'
+    ],{encoding:'utf8',timeout:3000,maxBuffer:4096,stdio:['ignore','pipe','ignore']}).trim();
+  } catch {
+    return '';
+  }
+};
+
+const exportCredential = endpoint => process.env.RECOVERY_EXPORT_KEY===undefined
+  ? keychainCredential(endpoint)
+  : process.env.RECOVERY_EXPORT_KEY;
+
+const authenticatedFetch = (url,exportKey) => {
+  let headers;
+  try { headers = new Headers({Authorization:'Bearer '+exportKey}); }
+  catch { throw new Error('Export credential contains unsupported characters.'); }
+  return fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(10000)});
+};
+
+const requireExportCredential = endpoint => {
+  const exportKey = exportCredential(endpoint);
+  if (!exportKey || exportKey.length<32) throw new Error('RECOVERY_EXPORT_KEY or the configured Keychain credential is required.');
+  return exportKey;
+};
+
+const requireEmptyResponse = async response => {
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  try {
+    const {done,value} = await reader.read();
+    if (!done || value?.byteLength) throw new Error('Check returned an unexpected response body.');
+  } finally {
+    await reader.cancel().catch(()=>{});
+  }
+};
 
 if (action === 'decrypt') {
   const backup = JSON.parse(await readFile(pathname,'utf8'));
@@ -17,14 +72,21 @@ if (action === 'decrypt') {
   const cipher = createDecipheriv('aes-256-gcm',key(dec(backup.salt)),dec(backup.iv));
   cipher.setAuthTag(dec(backup.tag));
   process.stdout.write(Buffer.concat([cipher.update(dec(backup.contents)),cipher.final()]));
-} else {
-  const endpoint = new URL('/api/ops/contact-export',origin);
-  const exportKey = process.env.RECOVERY_EXPORT_KEY;
-  if (endpoint.protocol!=='https:' || !exportKey || exportKey.length<32) throw new Error('HTTPS and RECOVERY_EXPORT_KEY are required.');
+} else if (action === 'check') {
+  const endpoint = exportEndpoint(pathname);
+  const exportKey = requireExportCredential(endpoint);
   endpoint.searchParams.set('format','2');
-  const requestExport = url => fetch(url,{
-    headers:{Authorization:'Bearer '+exportKey},redirect:'error',signal:AbortSignal.timeout(10000)
-  });
+  endpoint.searchParams.set('revision',randomBytes(16).toString('hex'));
+  endpoint.searchParams.set('check','1');
+  const response = await authenticatedFetch(endpoint,exportKey);
+  if (response.status!==204 && response.status!==409) throw new Error('Check refused: '+response.status+'.');
+  await requireEmptyResponse(response);
+  process.stdout.write('Contact backup authorization verified.\n');
+} else {
+  const endpoint = exportEndpoint(origin);
+  const exportKey = requireExportCredential(endpoint);
+  endpoint.searchParams.set('format','2');
+  const requestExport = url => authenticatedFetch(url,exportKey);
   const invalid = () => new Error('Export returned invalid or incomplete data. No backup was written.');
   const changed = () => new Error('Contact consent changed during export. Restart the export. No backup was written.');
   const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

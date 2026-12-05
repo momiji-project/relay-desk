@@ -12,9 +12,28 @@ const exportKey = 'test-export-key-that-is-at-least-32-characters';
 const revision = 'a'.repeat(32);
 const newRevision = 'b'.repeat(32);
 const fixtureSource = `
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { readdir,readFile } from 'node:fs/promises';
 import { dirname,join } from 'node:path';
 const pages=JSON.parse(Buffer.from(process.env.CONTACT_BACKUP_PAGES,'base64url'));
+if (process.env.MOCK_KEYCHAIN_VALUE!==undefined || process.env.MOCK_KEYCHAIN_FAIL_IF_CALLED==='1') {
+  Object.defineProperty(process,'platform',{value:'darwin'});
+  childProcess.execFileSync=(file,args,options)=>{
+    if (process.env.MOCK_KEYCHAIN_FAIL_IF_CALLED==='1') {
+      process.stderr.write('MOCK_KEYCHAIN_CALLED\\n');
+      throw new Error('Keychain must not be called');
+    }
+    const expected=['find-generic-password','-s','org.gurank.towanote.continuity-export','-a','operator','-w'];
+    if (file!=='/usr/bin/security' || JSON.stringify(args)!==JSON.stringify(expected) ||
+        options.encoding!=='utf8' || options.timeout!==3000 || options.maxBuffer!==4096 ||
+        JSON.stringify(options.stdio)!==JSON.stringify(['ignore','pipe','ignore'])) {
+      throw new Error('Unexpected Keychain request');
+    }
+    return process.env.MOCK_KEYCHAIN_VALUE+'\\n';
+  };
+  syncBuiltinESMExports();
+}
 const timer=globalThis.setTimeout;
 globalThis.setTimeout=(callback,delay,...args)=>timer(callback,delay===3500 ? 0 : delay,...args);
 globalThis.fetch=async (input,options)=>{
@@ -23,12 +42,21 @@ globalThis.fetch=async (input,options)=>{
   const url=new URL(input);
   const expected=new URLSearchParams({format:'2'});
   if (page.offset) expected.set('offset',String(page.offset));
-  if (page.revision) expected.set('revision',page.revision);
+  if (page.randomRevision) {
+    const received=url.searchParams.get('revision');
+    if (!/^[a-f0-9]{32}$/.test(received)) throw new Error('Expected a random revision');
+    expected.set('revision',received);
+  } else if (page.revision) expected.set('revision',page.revision);
   if (page.check) expected.set('check','1');
-  if (url.searchParams.toString()!==expected.toString() || options.headers.Authorization!=='Bearer '+process.env.RECOVERY_EXPORT_KEY) {
+  const expectedAuthorization='Bearer '+(page.expectedCredential ?? process.env.RECOVERY_EXPORT_KEY);
+  const receivedAuthorization=options.headers instanceof Headers
+    ? options.headers.get('Authorization')
+    : options.headers.Authorization;
+  if (url.pathname!=='/api/ops/contact-export' || url.searchParams.toString()!==expected.toString() ||
+      receivedAuthorization!==expectedAuthorization) {
     throw new Error('Unexpected fixture request');
   }
-  if (page.check) {
+  if (page.check && !page.checkOnly) {
     const parent=dirname(process.argv[3]);
     const pending=(await readdir(parent)).filter(name=>name.startsWith('.towanote-backup-'));
     if (pending.length!==1) throw new Error('Check must occur after staging the encrypted file');
@@ -37,18 +65,21 @@ globalThis.fetch=async (input,options)=>{
       throw new Error('Invalid encrypted staging file');
     }
   }
-  const body=page.status===204?null:page.raw===undefined?JSON.stringify(page.body):page.raw;
+  const body=(page.status===204 || page.emptyBody)?null:page.raw===undefined?JSON.stringify(page.body):page.raw;
   return new Response(body,{
     status:page.status||200,headers:{'Content-Type':page.contentType||'application/json'}
   });
 };`;
 const fixtureImport = 'data:text/javascript,'+encodeURIComponent(fixtureSource);
 
-function runCli(args,pages=[]) {
+function runCli(args,pages=[],options={}) {
   return new Promise((resolve,reject) => {
-    const child = spawn(process.execPath,['--import',fixtureImport,script,...args],{env:{...process.env,
+    const env={...process.env,
       RELAY_BACKUP_PASSPHRASE:passphrase,RECOVERY_EXPORT_KEY:exportKey,
-      CONTACT_BACKUP_PAGES:Buffer.from(JSON.stringify(pages)).toString('base64url')}});
+      CONTACT_BACKUP_PAGES:Buffer.from(JSON.stringify(pages)).toString('base64url'),...options.env};
+    if (options.withoutPassphrase) delete env.RELAY_BACKUP_PASSPHRASE;
+    if (options.withoutExportKey) delete env.RECOVERY_EXPORT_KEY;
+    const child = spawn(process.execPath,['--import',fixtureImport,script,...args],{env,cwd:options.cwd});
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data',chunk => { stdout += chunk; });
@@ -76,6 +107,81 @@ const missing = pathname => assert.rejects(access(pathname),error => error?.code
 const firstPage = (items,next=null) => ({body:{items,next,revision}});
 const secondPage = (items,snapshot=revision) => ({offset:250,revision,body:{items,next:null,revision:snapshot}});
 const finalCheck = {check:true,revision,status:204};
+
+test('check verifies authorization without a passphrase, contact page, or file write',async t => {
+  for (const status of [204,409]) await t.test(String(status),async inner => {
+    const directory = await mkdtemp(join(tmpdir(),'relay-contact-check-'));
+    inner.after(() => rm(directory,{recursive:true,force:true}));
+    const checked = await runCli(['check','https://fixture.invalid'],[
+      {check:true,checkOnly:true,randomRevision:true,status,emptyBody:true}
+    ],{withoutPassphrase:true,cwd:directory});
+    assert.equal(checked.code,0,checked.stderr);
+    assert.equal(checked.stdout,'Contact backup authorization verified.\n');
+    assert.deepEqual(await readdir(directory),[]);
+  });
+});
+
+test('check preserves authorization errors and rejects response bodies',async t => {
+  const directory = await mkdtemp(join(tmpdir(),'relay-contact-check-error-'));
+  t.after(() => rm(directory,{recursive:true,force:true}));
+  const refused = await runCli(['check','https://fixture.invalid'],[
+    {check:true,checkOnly:true,randomRevision:true,status:401,raw:'synthetic-sensitive-body'}
+  ],{withoutPassphrase:true,cwd:directory});
+  assert.equal(refused.code,1);
+  assert.match(refused.stderr,/Check refused: 401/);
+  assert.doesNotMatch(refused.stderr,/synthetic-sensitive-body/);
+  const body = await runCli(['check','https://fixture.invalid'],[
+    {check:true,checkOnly:true,randomRevision:true,status:409,raw:'unexpected'}
+  ],{withoutPassphrase:true,cwd:directory});
+  assert.equal(body.code,1);
+  assert.match(body.stderr,/unexpected response body/);
+  assert.doesNotMatch(body.stderr,/unexpected$/m);
+  assert.deepEqual(await readdir(directory),[]);
+});
+
+test('check uses environment credential before Keychain',async () => {
+  const checked = await runCli(['check','https://towanote.gurank.org'],[
+    {check:true,checkOnly:true,randomRevision:true,status:409,emptyBody:true,expectedCredential:exportKey}
+  ],{withoutPassphrase:true,env:{MOCK_KEYCHAIN_FAIL_IF_CALLED:'1'}});
+  assert.equal(checked.code,0,checked.stderr);
+  assert.doesNotMatch(checked.stderr,/MOCK_KEYCHAIN_CALLED/);
+});
+
+test('check can use the exact production Keychain item without exposing it',async () => {
+  const keychainValue = 'synthetic-keychain-credential-1234567890';
+  const checked = await runCli(['check','https://towanote.gurank.org'],[
+    {check:true,checkOnly:true,randomRevision:true,status:409,emptyBody:true,expectedCredential:keychainValue}
+  ],{withoutPassphrase:true,withoutExportKey:true,env:{MOCK_KEYCHAIN_VALUE:keychainValue}});
+  assert.equal(checked.code,0,checked.stderr);
+  assert.doesNotMatch(checked.stdout+checked.stderr,new RegExp(keychainValue));
+});
+
+test('check never falls back to Keychain for another origin',async () => {
+  const checked = await runCli(['check','https://fixture.invalid'],[],{
+    withoutPassphrase:true,withoutExportKey:true,env:{MOCK_KEYCHAIN_FAIL_IF_CALLED:'1'}
+  });
+  assert.equal(checked.code,1);
+  assert.match(checked.stderr,/RECOVERY_EXPORT_KEY/);
+  assert.doesNotMatch(checked.stderr,/MOCK_KEYCHAIN_CALLED/);
+});
+
+test('check rejects malformed origins without echoing their input',async () => {
+  const malformed = 'not-an-origin-with-synthetic-secret';
+  const checked = await runCli(['check',malformed],[],{withoutPassphrase:true});
+  assert.equal(checked.code,1);
+  assert.match(checked.stderr,/valid HTTPS origin/);
+  assert.doesNotMatch(checked.stderr,new RegExp(malformed));
+});
+
+test('check rejects an invalid authorization header without exposing it',async () => {
+  const invalid = 'synthetic-header-value-with-secret-12345\r\nInjected: yes';
+  const checked = await runCli(['check','https://fixture.invalid'],[],{
+    withoutPassphrase:true,env:{RECOVERY_EXPORT_KEY:invalid}
+  });
+  assert.equal(checked.code,1);
+  assert.match(checked.stderr,/unsupported characters/);
+  assert.doesNotMatch(checked.stderr,/synthetic-header|Injected/);
+});
 
 test('actual CLI exports and decrypts two consent pages',async t => {
   const pathname = await destination(t);
