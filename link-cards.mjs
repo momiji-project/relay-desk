@@ -3,6 +3,9 @@ const providers = new Map([
   ['codoc.jp', [/^\/(?:sites|posts)\/[\w/-]+$/, new Set(['codoc.jp','cdn.codoc.jp','assets.codoc.jp'])]]
 ]);
 const imageTypes=new Set(['image/png','image/jpeg','image/webp','image/gif']);
+const queueLimit=8;
+const authorizationLimit=64;
+const imageLifetime=60_000;
 
 function link(value) {
   if (!value || value.length>2048) return null;
@@ -64,6 +67,32 @@ async function limited(response,max) {
   } finally {reader.releaseLock();}
 }
 
+async function documentHead(response,max) {
+  if (!response.body) return null;
+  const reader=response.body.getReader();
+  const content=Buffer.allocUnsafe(max);
+  let size=0;
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if (done) return content.subarray(0,size);
+      const available=max-size;
+      if (available<=0) { await reader.cancel(); return null; }
+      const length=Math.min(value.length,available);
+      Buffer.from(value.buffer,value.byteOffset,length).copy(content,size);
+      const searchStart=Math.max(0,size-16);
+      size+=length;
+      const text=content.toString('ascii',searchStart,size);
+      const match=/<\/head\s*>/i.exec(text);
+      if (match) {
+        await reader.cancel();
+        return content.subarray(0,searchStart+match.index+match[0].length);
+      }
+      if (value.length>available || size===max) { await reader.cancel(); return null; }
+    }
+  } finally {reader.releaseLock();}
+}
+
 export function postedLinks(row,card) {
   const urls=new Map();
   for (const [token] of row.body.matchAll(/https?:\/\/[^\s<>"'、。！？（）「」『』]+/gi)) {
@@ -76,10 +105,20 @@ export function postedLinks(row,card) {
   return [...urls.values()].map((item,index)=>({...item,index,mid:row.id,at:row.at,preview:!item.image && !!previewOrigin(item.url)}));
 }
 
-export function createLinkCards({store,fetchPage=fetch,now=Date.now}) {
+export function createLinkCards({
+  store,fetchPage=fetch,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
+  requestInterval=4500,batchLimit=25,batchCooldown=15 * 60 * 1000
+}) {
   store.run(`CREATE TABLE IF NOT EXISTS link_previews (
     url TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,expires INTEGER NOT NULL)`);
-  let nextRequest=0;
+  store.run(`CREATE TABLE IF NOT EXISTS link_preview_transport (
+    id INTEGER PRIMARY KEY CHECK (id=1),next INTEGER NOT NULL,count INTEGER NOT NULL)`);
+  store.run(`CREATE TABLE IF NOT EXISTS link_preview_stops (
+    provider TEXT PRIMARY KEY,status INTEGER NOT NULL,stopped INTEGER NOT NULL)`);
+  const pending=new Map();
+  const imageCache=new Map();
+  let tail=Promise.resolve();
+  let ticketCount=0;
   const hasCampaigns=()=>!!store.get("SELECT 1 FROM sqlite_master WHERE name='business_campaign_messages' AND type='table'");
   const member=(room,uid)=>!!store.get('SELECT 1 FROM members WHERE room=? AND uid=?',room,uid);
   function parse(card) { return card ? JSON.parse(card) : null; }
@@ -107,23 +146,114 @@ export function createLinkCards({store,fetchPage=fetch,now=Date.now}) {
     return result;
   }
 
-  async function getMetadata(origin) {
+  const stopped=provider=>!!store.get('SELECT 1 FROM link_preview_stops WHERE provider=?',provider);
+
+  async function pacedFetch(origin,target,{headers},allowed) {
+    const provider=new URL(origin.page).hostname;
+    if (stopped(provider)) return null;
+    const current=now();
+    let state=store.get('SELECT next,count FROM link_preview_transport WHERE id=1');
+    if (!state) state={next:current,count:0};
+    if (state.count>=batchLimit) {
+      if (current<state.next) return null;
+      state={next:current,count:0};
+    }
+    const start=Math.max(current,state.next);
+    if (start-current>requestInterval) return null;
+    if (start>current) await wait(start-current);
+    if (!allowed() || stopped(provider)) return null;
+    const started=now();
+    const count=state.count+1;
+    const next=count>=batchLimit ? started+batchCooldown : started+requestInterval;
+    store.run(`INSERT INTO link_preview_transport VALUES (1,?,?)
+      ON CONFLICT(id) DO UPDATE SET next=excluded.next,count=excluded.count`,next,count);
+    const response=await fetchPage(target,{redirect:'manual',signal:AbortSignal.timeout(4000),headers});
+    if ([401,403,429].includes(response.status)) {
+      store.run(`INSERT INTO link_preview_stops VALUES (?,?,?)
+        ON CONFLICT(provider) DO UPDATE SET status=excluded.status,stopped=excluded.stopped`,
+      provider,response.status,now());
+      try { await response.body?.cancel(); } catch { /* The durable stop is already recorded. */ }
+      return null;
+    }
+    return response;
+  }
+
+  async function getMetadata(origin,allowed) {
     const saved=store.get('SELECT title,image FROM link_previews WHERE url=? AND expires>?',origin.page,now());
     if (saved) return saved;
-    if (now()<nextRequest) return null;
-    nextRequest=now()+4500;
     let value={title:'',image:''};
+    let temporaryFailure=false;
     try {
-      const response=await fetchPage(origin.page,{redirect:'manual',signal:AbortSignal.timeout(4000),headers:{Accept:'text/html'}});
+      if (!allowed()) return null;
+      const response=await pacedFetch(origin,origin.page,{headers:{Accept:'text/html'}},allowed);
+      if (!response) return null;
       if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
-        const body=await limited(response,240_000);
+        const body=await documentHead(response,240_000);
         if (body) value=articleMetadata(body.toString('utf8'),origin);
       } else await response.body?.cancel();
-    } catch { /* Return a link with its domain thumbnail. */ }
+      temporaryFailure=response.status>=500;
+    } catch { temporaryFailure=true; }
     store.run(`INSERT INTO link_previews VALUES (?,?,?,?)
       ON CONFLICT(url) DO UPDATE SET title=excluded.title,image=excluded.image,expires=excluded.expires`,
-    origin.page,value.title,value.image,now()+(value.image?14_400_000:480_000));
+    origin.page,value.title,value.image,now()+(value.image?14_400_000:temporaryFailure?60_000:480_000));
     return value;
+  }
+
+  function cachedImage(url) {
+    const value=imageCache.get(url);
+    if (value?.expires>now()) return value;
+    if (value) imageCache.delete(url);
+    return null;
+  }
+
+  function schedule(key,allowed,run) {
+    const current=pending.get(key);
+    if (current) {
+      if (!current.authorizations.has(allowed) && current.authorizations.size>=authorizationLimit) {
+        return Promise.resolve(null);
+      }
+      current.authorizations.add(allowed);
+      return current.promise;
+    }
+    if (ticketCount>=queueLimit) return Promise.resolve(null);
+    const entry={authorizations:new Set([allowed])};
+    const ahead=tail;
+    let release;
+    tail=new Promise(resolve=>{release=resolve;});
+    ticketCount++;
+    entry.promise=(async()=>{
+      await ahead;
+      const authorized=()=>[...entry.authorizations].some(check=>check());
+      return authorized() ? run(authorized) : null;
+    })().catch(()=>null).finally(()=>{
+      pending.delete(key);
+      ticketCount--;
+      release();
+    });
+    pending.set(key,entry);
+    return entry.promise;
+  }
+
+  function preview(origin,allowed) {
+    return schedule(origin.page,allowed,async authorized=>{
+      const meta=await getMetadata(origin,authorized);
+      if (!meta?.image || !authorized()) return null;
+      const saved=cachedImage(meta.image);
+      if (saved) return saved;
+      let bytes,mime;
+      try {
+        const response=await pacedFetch(origin,meta.image,{headers:{Accept:'image/png,image/jpeg,image/webp,image/gif'}},authorized);
+        if (!response) return null;
+        mime=response.headers.get('content-type')?.split(';',1)[0];
+        if (response.ok && imageTypes.has(mime)) bytes=await limited(response,900_000);
+        else await response.body?.cancel();
+      } catch { return null; }
+      if (!bytes?.length || !authorized()) return null;
+      const value={bytes,mime,expires:now()+imageLifetime};
+      if (imageCache.size>=queueLimit) imageCache.delete(imageCache.keys().next().value);
+      imageCache.set(meta.image,value);
+      return value;
+    });
   }
 
   function selected(room,mid,index) {
@@ -144,21 +274,20 @@ export function createLinkCards({store,fetchPage=fetch,now=Date.now}) {
     const item=selected(room,mid,index);
     const origin=item?.preview && previewOrigin(item.url);
     requireThat(origin,404,'プレビューがありません。');
-    const meta=await getMetadata(origin);
-    const allowed=()=>stillAuthorized() && member(room,user.id) && selected(room,mid,index)?.url===item.url;
-    requireThat(meta?.image && allowed(),404,'プレビューがありません。');
-    let bytes,mime;
-    try {
-      const response=await fetchPage(meta.image,{redirect:'manual',signal:AbortSignal.timeout(4000),headers:{Accept:'image/png,image/jpeg,image/webp,image/gif'}});
-      mime=response.headers.get('content-type')?.split(';',1)[0];
-      if (response.ok && imageTypes.has(mime)) bytes=await limited(response,900_000);
-      else await response.body?.cancel();
-    } catch { /* Leave the link available. */ }
-    requireThat(bytes?.length && allowed(),404,'プレビューがありません。');
-    res.writeHead(200,{'Content-Type':mime,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store',
-      'Cross-Origin-Resource-Policy':'same-origin'}).end(bytes);
+    const allowed=()=>{
+      if (!stillAuthorized() || !member(room,user.id)) return false;
+      const current=selected(room,mid,index);
+      return !!current?.preview && current.url===item.url;
+    };
+    const image=await preview(origin,allowed);
+    requireThat(image?.bytes?.length && allowed(),404,'プレビューがありません。');
+    res.writeHead(200,{'Content-Type':image.mime,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store',
+      'Cross-Origin-Resource-Policy':'same-origin'}).end(image.bytes);
     return true;
   }
-  const sweep=()=>store.run('DELETE FROM link_previews WHERE expires<=?',now());
+  const sweep=()=>{
+    store.run('DELETE FROM link_previews WHERE expires<=?',now());
+    for (const [url,image] of imageCache) if (image.expires<=now()) imageCache.delete(url);
+  };
   return {list,extension:{decorate,raw},sweep};
 }
