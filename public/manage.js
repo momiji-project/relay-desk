@@ -2,6 +2,8 @@ import { showBusinessConsole } from './business-console.js';
 import { businessProfileEditor } from './business-profile.js';
 import { findReaction, findSticker } from './stickers.js';
 import { emojiPicker, insertEmoji } from './emoji-picker.js';
+import { appearanceForm } from './appearance-ui.js';
+import { closeGroupForm, roomVisibilityField } from './room-controls.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, attachmentFormatMessage, canonicalAttachmentType } from './attachment-formats.js';
 import { attachmentMediaCard, generateAttachmentPreview, storeAttachmentPreview } from './attachment-preview.js';
@@ -242,18 +244,19 @@ function writeOverview(...elements){
 function groupsView(){
   const filter=state.filters.groups.priority;
   const groups=(state.detail.groups||[]).filter(item=>!filter || Number(filter)===(item.priority || 3)).sort(priorityOrder);
+  const canManage=['owner','admin'].includes(state.detail.account.role);
   const list=groups.length?el('div',{class:'card-list'},...groups.map(group=>{
     const card=el('div',{class:'item-card','data-overview-room':group.id});
     card.append(tx('span','#',{class:'item-icon','aria-hidden':'true'}),
       el('span',{class:'item-copy'},tx('b',group.title),tx('small',group.description||'説明はありません')),
-      el('span',{class:'item-meta group-card-actions'},priorityTag(group),group.locked?tx('span','パスワード',{class:'lock-badge'}):tx('span','誰でも参加'),tx('span',(group.members??0)+'人'),
+      el('span',{class:'item-meta group-card-actions'},priorityTag(group),group.closed?tx('span','解散済み',{class:'lock-badge'}):group.locked?tx('span','パスワード',{class:'lock-badge'}):tx('span','参加可'),tx('span',(group.members??0)+'人'),
         el('button',{type:'button',class:'secondary-button',click:()=>openThread(group,'group')},document.createTextNode('会話を開く')),
         el('button',{type:'button',class:'secondary-button',click:()=>articlesDialog(group)},document.createTextNode('作品案内')),
-        el('button',{type:'button',class:'secondary-button',click:()=>inviteDialog(group)},document.createTextNode('招待'))));
+        canManage&&!group.closed?el('button',{type:'button',class:'secondary-button',click:()=>inviteDialog(group)},document.createTextNode('招待')):null));
     return card;
   })):filter ? empty('条件に一致するグループはありません','重要度を変えて検索してください。') :
     empty('グループはまだありません','グループを作成すると、招待URLを発行できます。');
-  writeOverview(heading('グループ','カードを選ぶと招待URLとQRコードを確認できます。'),overviewFilters('groups'),list);
+  writeOverview(heading('グループ',canManage?'招待URLとQRコードは「招待」から確認できます。':'会話と作品案内を確認できます。'),overviewFilters('groups'),list);
 }
 function threadsView(){
   const {priority,status}=state.filters.threads;
@@ -536,19 +539,20 @@ function groupDialog(){
   const accountId=state.selected;
   const title=el('input',{type:'text',maxlength:'50',required:true});
   const description=el('textarea',{maxlength:'240'});
+  const visibility=roomVisibilityField();
   const open=el('input',{type:'radio',name:'access',value:'open',checked:true});
   const locked=el('input',{type:'radio',name:'access',value:'password'});
   const password=el('input',{type:'password',minlength:'8',maxlength:'200',autocomplete:'new-password',disabled:true});
   const passwordField=el('label',{hidden:true},document.createTextNode('参加パスワード'),password);
   const form=el('form',{class:'stack'},el('label',{},document.createTextNode('グループ名'),title),el('label',{},document.createTextNode('説明'),description),
-    tx('span','参加方法',{class:'field'}),el('div',{class:'choice-row'},
+    el('label',{},document.createTextNode('公開範囲'),visibility),tx('span','参加方法',{class:'field'}),el('div',{class:'choice-row'},
       el('label',{class:'choice'},open,el('span',{},tx('b','誰でも参加'),tx('small','招待URLを開いたユーザーが参加できます。'))),
       el('label',{class:'choice'},locked,el('span',{},tx('b','パスワード付き'),tx('small','URLとパスワードの両方が必要です。')))),passwordField);
   const sync=()=>{password.disabled=!locked.checked;password.required=locked.checked;passwordField.hidden=!locked.checked;};
   open.addEventListener('change',sync);locked.addEventListener('change',sync);
   form.addEventListener('submit',async event=>{
     event.preventDefault();busy(form,true);
-    try{await api('/accounts/'+encodeURIComponent(accountId)+'/groups','POST',{title:title.value.trim(),description:description.value.trim(),password:locked.checked?password.value:''});closeDialog();if(state.selected===accountId)await selectAccount(accountId,false);toast('グループを作成しました。');}
+    try{await api('/accounts/'+encodeURIComponent(accountId)+'/groups','POST',{title:title.value.trim(),description:description.value.trim(),visibility:visibility.value,password:locked.checked?password.value:''});closeDialog();if(state.selected===accountId)await selectAccount(accountId,false);toast('グループを作成しました。');}
     catch(error){toast(error.message);busy(form,false);}
   });
   form.append(el('div',{class:'dialog-actions'},el('button',{type:'button',class:'secondary-button',click:closeDialog},document.createTextNode('キャンセル')),el('button',{type:'submit',class:'primary-button'},document.createTextNode('作成'))));
@@ -556,13 +560,14 @@ function groupDialog(){
 }
 async function inviteDialog(group){
   const accountId=state.selected;
-  openDialog(group.title,tx('p','招待URLを準備しています…',{class:'loading'}));
+  const loading=tx('p','招待URLを準備しています…',{class:'loading'});
+  openDialog(group.title,loading);
   try{
     const path='/accounts/'+encodeURIComponent(accountId)+'/groups/'+encodeURIComponent(group.id);
     const invite=await api(path+'/invite','POST',{});
-    if(state.selected!==accountId)return;
+    if(state.selected!==accountId || !loading.isConnected || !$('dialog').open)return;
     showInvite(group,path,invite);
-  }catch(error){$('dialog-body').replaceChildren(tx('p',error.message,{class:'error-message'}));}
+  }catch(error){if(loading.isConnected) $('dialog-body').replaceChildren(tx('p',error.message,{class:'error-message'}));}
 }
 function showInvite(group,path,invite){
     const url=el('input',{type:'url',readonly:true,value:invite.url});
@@ -575,18 +580,29 @@ function showInvite(group,path,invite){
       const password=el('input',{type:'password',minlength:'8',maxlength:'200',autocomplete:'new-password',placeholder:'8文字以上'});
       const change=el('button',{type:'button',class:'secondary-button'},document.createTextNode(invite.locked?'誰でも参加へ変更':'パスワードを設定'));
       const rotate=el('button',{type:'button',class:'secondary-button'},document.createTextNode('招待URLを再発行'));
-      const controls=el('div',{class:'stack'},tx('span','参加方法の管理',{class:'field'}));
+      const visibility=roomVisibilityField(invite.visibility==='public'?'public':'invite');
+      const saveVisibility=el('button',{type:'button',class:'secondary-button',click:async()=>{
+        saveVisibility.disabled=true;
+        try{
+          const next=await api(path+'/access','PATCH',{visibility:visibility.value});
+          if(saveVisibility.isConnected && $('dialog').open) showInvite(group,path,next);
+          toast('公開範囲を保存しました。');
+        }catch(error){toast(error.message);}
+        finally{saveVisibility.disabled=false;}
+      }},'公開範囲を保存');
+      const controls=el('div',{class:'stack'},el('label',{},document.createTextNode('公開範囲'),visibility),
+        saveVisibility,tx('span','参加方法の管理',{class:'field'}));
       if(!invite.locked)controls.append(el('label',{},document.createTextNode('新しい参加パスワード'),password));
       controls.append(el('div',{class:'dialog-actions'},change,rotate));
       change.addEventListener('click',async()=>{
         if(!invite.locked&&password.value.length<8){toast('パスワードは8文字以上で入力してください。');password.focus();return;}
         change.disabled=true;
-        try{const next=await api(path+'/access','PATCH',{access:invite.locked?'open':'password',password:invite.locked?'':password.value});group.locked=next.locked;showInvite(group,path,next);toast('参加方法を変更しました。');}
+        try{const next=await api(path+'/access','PATCH',{access:invite.locked?'open':'password',password:invite.locked?'':password.value});group.locked=next.locked;if(change.isConnected && $('dialog').open) showInvite(group,path,next);toast('参加方法を変更しました。');}
         catch(error){toast(error.message);change.disabled=false;}
       });
       rotate.addEventListener('click',async()=>{
         rotate.disabled=true;
-        try{const next=await api(path+'/access','PATCH',{access:invite.locked?'password':'open',rotate:true});showInvite(group,path,next);toast('招待URLを再発行しました。');}
+        try{const next=await api(path+'/access','PATCH',{access:invite.locked?'password':'open',rotate:true});if(rotate.isConnected && $('dialog').open) showInvite(group,path,next);toast('招待URLを再発行しました。');}
         catch(error){toast(error.message);rotate.disabled=false;}
       });
       content.push(controls);
@@ -662,7 +678,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
   }
 
   function consult(row){
-    if(mode==='broadcast' || !isCurrent()) return;
+    if(mode!=='chat' || !isCurrent()) return;
     const explanation=tx('p',row.name+'の投稿を引用して、公式個別チャットへ移動します。');
     const excerpt=tx('blockquote',(row.body||row.attachments?.[0]?.name||'添付ファイル').slice(0,240),{class:'private-quote'});
     const submit=el('button',{type:'button',class:'primary-button',click:async()=>{
@@ -756,7 +772,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
           const before=revision;
           const next=await api(path);
           if(isCurrent() && before===revision){
-            const changed=mode!==next.mode;
+            const changed=mode!==(next.closed?'closed':next.mode);
             reflectConversation(next);
             if(changed || JSON.stringify(next.rows)!==JSON.stringify(rows)) renderRows(next.rows);
           }
@@ -800,23 +816,25 @@ async function openThread(thread,kind='thread',initialQuote=null){
       }},'×'))));
     attachmentNote.textContent=message || (uploads.length?'送信すると添付ファイルも共有されます。':
       attachmentsEnabled?'画像・動画・文書を3件まで添付できます。':'添付の接続準備中です。');
-    attach.disabled=!attachmentsEnabled||uploading||sending||mode==='broadcast'||uploads.length>=3;
+    attach.disabled=!attachmentsEnabled||uploading||sending||mode!=='chat'||uploads.length>=3;
     attach.title=attachmentsEnabled?'画像・動画・文書を添付':'添付の接続準備中です';
-    stickers.disabled=uploading||sending||uploads.length>0||mode==='broadcast';
-    emojiButton.disabled=uploading||sending||mode==='broadcast';
-    send.disabled=uploading||sending||mode==='broadcast'||(!body.value.trim()&&!uploads.length);
+    stickers.disabled=uploading||sending||uploads.length>0||mode!=='chat';
+    emojiButton.disabled=uploading||sending||mode!=='chat';
+    send.disabled=uploading||sending||mode!=='chat'||(!body.value.trim()&&!uploads.length);
   }
   function reflectMode(next){
     mode=next || 'chat';
-    form.hidden=mode==='broadcast';
+    form.hidden=mode!=='chat';
+    note.textContent=mode==='closed'?'このグループは解散済みです。履歴は閲覧できます。':'配信専用モードです。メッセージは「配信」から送信できます。';
     quoted.hidden=form.hidden;
     note.hidden=!form.hidden;
+    for (const control of [reserve,...groupTools]) if (control) control.hidden=mode==='closed';
     renderUploads();
   }
   function reflectConversation(data){
     attachmentsEnabled=Boolean(data.attachmentsEnabled);
     if(Number.isFinite(data.attachmentMaxBytes)&&data.attachmentMaxBytes>0)attachmentMaxBytes=data.attachmentMaxBytes;
-    reflectMode(data.mode);
+    reflectMode(data.closed?'closed':data.mode);
   }
   function reflectQuote(){
     const references=[];
@@ -887,7 +905,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
   };
   let sending=false;
   async function postReply(value) {
-    if (!isCurrent() || mode==='broadcast' || sending) throw new Error('会話を開き直してから送信してください。');
+    if (!isCurrent() || mode!=='chat' || sending) throw new Error('会話を開き直してから送信してください。');
     const payload={...value,reply:reply?.id,quote:quote?{room:quote.room,mid:quote.mid}:undefined};
     let generatedRequest=false;
     if(!payload.request){
@@ -959,7 +977,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
   fileInput.addEventListener('change',async()=>{
     const selected=[...fileInput.files];
     fileInput.value='';
-    if(!selected.length||!attachmentsEnabled||uploading||mode==='broadcast')return;
+    if(!selected.length||!attachmentsEnabled||uploading||mode!=='chat')return;
     const existing=[...(state.uploads.get(draftKey)||[])];
     if(existing.length>=3){toast('添付ファイルは3件までです。');return;}
     const available=3-existing.length;
@@ -972,7 +990,7 @@ async function openThread(thread,kind='thread',initialQuote=null){
         if(file.size>attachmentMaxBytes){toast(file.name+' は '+formatBytes(attachmentMaxBytes)+' までです。');continue;}
         if(!canonicalAttachmentType(file.name,file.type)){toast(attachmentFormatMessage);continue;}
         const uploaded=await uploadFile(file);
-        if(!isCurrent()||mode==='broadcast')return;
+        if(!isCurrent()||mode!=='chat')return;
         existing.push(uploaded);
         state.uploads.set(draftKey,[...existing]);
         renderUploads('アップロードしました。');
@@ -1002,13 +1020,34 @@ async function openThread(thread,kind='thread',initialQuote=null){
     finally{busy(workflow,false);}
   });
   const canDeliver=['owner','admin'].includes(state.detail.account.role);
+  const groupPath='/accounts/'+encodeURIComponent(account)+'/groups/'+encodeURIComponent(thread.id);
+  const appearanceButton=el('button',{type:'button',class:'secondary-button',click:async()=>{
+    try{
+      const values=await api(groupPath+'/appearance');
+      if(!isCurrent())return;
+      openDialog('グループの標準の見た目',appearanceForm({scope:'shared',values,business:true,onSave:changes=>api(groupPath+'/appearance','PATCH',changes)}));
+    }catch(error){if(isCurrent())toast(error.message);}
+  }},'標準の見た目');
+  const closeButton=el('button',{type:'button',class:'secondary-button',click:()=>{
+    const form=closeGroupForm(thread.title,async confirmation=>{
+      await api(groupPath+'/close','POST',{confirmation});
+      if(!isCurrent())return;
+      thread.closed=true;
+      reflectMode('closed');
+      renderRows(rows);
+      if(form.isConnected) closeDialog();
+      toast('グループを解散しました。');
+    });
+    openDialog('グループを解散',form);
+  }},'解散する');
   const reserve=canDeliver ? el('button',{type:'button',class:'secondary-button',click:()=>{
     campaignAudience={kind:kind==='group'?'group':'direct',room:thread.id,body:body.value};
     setView('campaigns');
   }},'配信を予約') : null;
+  const groupTools=canDeliver && kind==='group' ? [appearanceButton,closeButton] : [];
   const head=el('header',{class:'conversation-head'},el('button',{type:'button','aria-label':'一覧へ戻る',click:renderContent},'←'),
     el('div',{},tx('b',thread.title),tx('small',kind==='group'?'グループチャット':'公式個別対応')),
-    el('div',{class:'business-conversation-tools'},el('button',{type:'button',class:'secondary-button',click:search},'会話内を検索'),reserve));
+    el('div',{class:'business-conversation-tools'},el('button',{type:'button',class:'secondary-button',click:search},'会話内を検索'),reserve,...groupTools));
   $('content').replaceChildren(tx('p','会話を読み込んでいます…',{class:'loading'}));
   try{
     const data=await api(path);

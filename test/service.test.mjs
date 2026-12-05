@@ -155,7 +155,7 @@ test('公開ルームの発見、参加後の履歴、退出後のアクセス�
   const aki = await demo('aki');
   const mina = await demo('mina');
   assert.equal((await guest('/api/discover')).status,401);
-  const {result:{room}} = await aki('/api/rooms','POST',{title:'営業連絡',description:'日程を共有'});
+  const {result:{room}} = await aki('/api/rooms','POST',{title:'営業連絡',description:'日程を共有',visibility:'public'});
   const roomUrl = '/api/rooms/'+room;
   const {result:{id}} = await aki(roomUrl+'/messages','POST',{body:'契約会議の持ち物'});
   const {result:found} = await mina('/api/discover?q='+encodeURIComponent('営業'));

@@ -80,7 +80,7 @@ test('誰でも参加できる形式と、招待URLの再発行を扱える',asy
   t.after(stop);
   const owner=await demo(url,'aki');
   const guest=await demo(url,'mina');
-  const created=await owner('/api/rooms','POST',{title:'公開の案内室',description:'',access:'open'});
+  const created=await owner('/api/rooms','POST',{title:'公開の案内室',description:'',access:'open',visibility:'public'});
   const room=created.result.room;
   const first=(await owner('/api/rooms/'+room+'/access')).result;
   const token=new URL(first.inviteUrl).searchParams.get('invite');
@@ -98,7 +98,7 @@ test('パスワードの連続試行はユーザーと接続元の両方で制�
   const owner=await demo(url,'aki');
   const guest=await demo(url,'nao');
   const {result:{room}}=await owner('/api/rooms','POST',{
-    title:'試行制限',description:'',access:'password',password:'correct-password'
+    title:'試行制限',description:'',access:'password',password:'correct-password',visibility:'public'
   });
   let response;
   for (let attempt=0; attempt<11; attempt++) {
@@ -114,4 +114,43 @@ test('公開体験版の招待URLはdemo入口を維持する',async t=>{
   const {result:{room}}=await owner('/api/rooms','POST',{title:'体験版の招待',description:'',access:'open'});
   const access=(await owner('/api/rooms/'+room+'/access')).result;
   assert.equal(new URL(access.inviteUrl).pathname,'/demo');
+});
+
+test('招待制グループの個人設定と運営権限は分離され、解散後は会話履歴を閲覧できる',async t=>{
+  const {url,stop}=await fixture();
+  t.after(stop);
+  const owner=await demo(url,'aki');
+  const guest=await demo(url,'nao');
+  const outsider=await demo(url,'mina');
+  const title='表示確認の招待制グループ';
+  const {result:{room}}=await owner('/api/rooms','POST',{title});
+  const path='/api/rooms/'+room;
+  assert.equal((await outsider('/api/discover')).result.rooms.some(item=>item.id===room),false);
+  assert.equal((await outsider(path+'/join','POST')).status,403);
+  const {result:access}=await owner(path+'/access');
+  assert.equal(access.visibility,'invite');
+  const invitation='/api/invites/'+new URL(access.inviteUrl).searchParams.get('invite');
+  assert.equal((await guest(invitation+'/join','POST',{})).status,200);
+  assert.equal((await guest(path+'/access')).status,404);
+  assert.equal((await guest(path+'/appearance/shared','PATCH',{wallpaper:'grid'})).status,403);
+  assert.equal((await owner(path+'/appearance/shared','PATCH',{wallpaper:'evening-cloud',color:'moss'})).status,200);
+  assert.equal((await guest(path+'/appearance','PATCH',{wallpaper:'moss-garden',color:'rose'})).status,200);
+  assert.deepEqual((await owner(path+'/appearance')).result,{
+    personal:{color:null,wallpaper:null},shared:{color:'moss',wallpaper:'evening-cloud'}
+  });
+  assert.deepEqual((await guest(path+'/appearance')).result,{
+    personal:{color:'rose',wallpaper:'moss-garden'},shared:{color:'moss',wallpaper:'evening-cloud'}
+  });
+  assert.equal((await outsider(path+'/appearance')).status,404);
+  assert.equal((await guest(path+'/messages','POST',{body:'履歴に残すメッセージ'})).status,201);
+  assert.equal((await guest(path+'/close','POST',{confirmation:title})).status,404);
+  assert.equal((await owner(path+'/close','POST',{confirmation:'別の名前'})).status,400);
+  assert.equal((await owner(path+'/close','POST',{confirmation:title})).status,200);
+  assert.equal((await outsider(invitation)).status,404);
+  assert.equal((await outsider(path+'/join','POST')).status,403);
+  assert.equal((await guest(path+'/messages','POST',{body:'解散後のメッセージ'})).status,409);
+  assert.equal((await guest(path+'/tasks','POST',{title:'解散後のタスク'})).status,409);
+  assert.equal((await owner(path+'/appearance/shared','PATCH',{wallpaper:'grid'})).status,409);
+  assert.equal((await guest(path+'/appearance','PATCH',{wallpaper:null})).status,200);
+  assert.match(JSON.stringify((await guest(path+'/messages')).result),/履歴に残すメッセージ/);
 });

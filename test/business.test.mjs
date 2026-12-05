@@ -163,7 +163,7 @@ test('アカウント境界・一般DM境界・画像の受信者境界を越え
   assert.equal((await nao('/api/business/assets/'+asset)).status,404);
   assert.equal((await mina('/api/business/assets/'+asset)).status,404);
 
-  const group = (await operator('/api/manage/accounts/'+account+'/groups','POST',{title:'会員案内',description:''})).result.room;
+  const group = (await operator('/api/manage/accounts/'+account+'/groups','POST',{title:'会員案内',description:'',visibility:'public'})).result.room;
   assert.equal((await aki('/api/rooms/'+group+'/join','POST')).status,200);
   assert.equal((await aki('/api/rooms/'+group+'/business-menu')).result.subscribed,null);
   assert.equal((await aki('/api/rooms/'+group+'/business-menu','PATCH',{subscribed:false})).status,403);
@@ -187,7 +187,7 @@ test('Business作品案内はアカウント境界・停止状態・URL制約を
   const member=await demo('aki');
   const outsider=await demo('nao');
   const room=(await operator('/api/manage/accounts/'+account+'/groups','POST',{
-    title:'作品案内ルーム',description:''
+    title:'作品案内ルーム',description:'',visibility:'public'
   })).result.room;
   assert.equal((await member('/api/rooms/'+room+'/join','POST')).status,200);
   const business='/api/manage/accounts/'+account+'/groups/'+room+'/articles';

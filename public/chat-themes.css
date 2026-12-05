@@ -1,0 +1,445 @@
+/*
+ * TowaNote participant themes.
+ * Load after member-chat.css so these semantic colors also replace its
+ * deliberately specific member-view defaults.
+ */
+
+body.member-page[data-theme="moss"],
+body.member-page[data-theme="moss"] #desk.member-chat {
+  --ink:#243122; --muted:#53624e; --tertiary:#61705c;
+  --coral:#59734f; --coral-dark:#3f5c3a; --coral-soft:#e3ecd9;
+  --cream:#f1f0e9; --paper:#fffdf8; --sky:#e9eee5; --line:#d7ddcf; --line-strong:#bcc8b7;
+  --member-deep:#344730; --member-accent:#59734f; --member-muted:#53624e;
+  --member-canvas:#f1f0e9; --member-paper:#fbfaf5; --member-surface:#fffefa;
+  --member-bubble-in:#fffefa; --member-bubble-own:#e3ecd9; --member-border:#d7ddcf;
+  --member-header:#31472f; --member-header-control:#405c3d;
+  --member-sidebar:#e8eee2; --member-sidebar-border:#b9c9b4;
+  --member-conversation:#fffdf8; --member-timeline:#f5f2e9;
+  --theme-header-border:#233821; --theme-header-hover:#4d6948;
+  --theme-selected:#fffef8; --theme-selected-border:#c5d2bf;
+  --theme-quote:#f0f3e9; --theme-mention:#e0ead8; --theme-details:#f5f4ed;
+  --theme-focus-ring:rgba(89,115,79,.18); --theme-shadow:rgba(38,50,34,.11);
+}
+
+body.member-page[data-theme="slate"],
+body.member-page[data-theme="slate"] #desk.member-chat {
+  --ink:#263746; --muted:#556675; --tertiary:#637381;
+  --coral:#4f6d85; --coral-dark:#304a60; --coral-soft:#dfeaf2;
+  --cream:#edf1f4; --paper:#fbfdff; --sky:#e5ebf0; --line:#d3dde4; --line-strong:#b8c7d1;
+  --member-deep:#304a60; --member-accent:#4f6d85; --member-muted:#556675;
+  --member-canvas:#edf1f4; --member-paper:#f7f9fb; --member-surface:#fdfefe;
+  --member-bubble-in:#fdfefe; --member-bubble-own:#dfeaf2; --member-border:#d3dde4;
+  --member-header:#33485e; --member-header-control:#455d73;
+  --member-sidebar:#e8eef3; --member-sidebar-border:#b8c7d1;
+  --member-conversation:#fbfdff; --member-timeline:#f3f6f8;
+  --theme-header-border:#26394c; --theme-header-hover:#526b80;
+  --theme-selected:#ffffff; --theme-selected-border:#c2d0da;
+  --theme-quote:#edf2f5; --theme-mention:#dce8ef; --theme-details:#f2f5f7;
+  --theme-focus-ring:rgba(79,109,133,.18); --theme-shadow:rgba(38,55,70,.11);
+}
+
+body.member-page[data-theme="sage"],
+body.member-page[data-theme="sage"] #desk.member-chat {
+  --ink:#23372c; --muted:#52645a; --tertiary:#607168;
+  --coral:#4e7863; --coral-dark:#315e4a; --coral-soft:#dbeade;
+  --cream:#eef4ef; --paper:#fcfefc; --sky:#e5eee8; --line:#d4e0d8; --line-strong:#bdd0c4;
+  --member-deep:#315e4a; --member-accent:#4e7863; --member-muted:#52645a;
+  --member-canvas:#eef4ef; --member-paper:#f7faf8; --member-surface:#fdfffd;
+  --member-bubble-in:#fdfffd; --member-bubble-own:#dbeade; --member-border:#d4e0d8;
+  --member-header:#355744; --member-header-control:#466b58;
+  --member-sidebar:#e5eee8; --member-sidebar-border:#bdd0c4;
+  --member-conversation:#fcfefc; --member-timeline:#f3f8f4;
+  --theme-header-border:#264637; --theme-header-hover:#527664;
+  --theme-selected:#ffffff; --theme-selected-border:#c8d9ce;
+  --theme-quote:#edf4ef; --theme-mention:#d9e9de; --theme-details:#f2f7f3;
+  --theme-focus-ring:rgba(78,120,99,.18); --theme-shadow:rgba(35,55,44,.11);
+}
+
+body.member-page[data-theme="sand"],
+body.member-page[data-theme="sand"] #desk.member-chat {
+  --ink:#3b3125; --muted:#685a4c; --tertiary:#786a5a;
+  --coral:#86664a; --coral-dark:#6a4f38; --coral-soft:#eee1cd;
+  --cream:#f6f1e8; --paper:#fefdfa; --sky:#f1eadf; --line:#e5dacb; --line-strong:#d5c4ae;
+  --member-deep:#6a4f38; --member-accent:#86664a; --member-muted:#685a4c;
+  --member-canvas:#f6f1e8; --member-paper:#fbf8f1; --member-surface:#fffefa;
+  --member-bubble-in:#fffefa; --member-bubble-own:#eee1cd; --member-border:#e5dacb;
+  --member-header:#5d4935; --member-header-control:#725b43;
+  --member-sidebar:#f1eadf; --member-sidebar-border:#d9c9b4;
+  --member-conversation:#fefdfa; --member-timeline:#faf6ee;
+  --theme-header-border:#483624; --theme-header-hover:#80674e;
+  --theme-selected:#fffdfa; --theme-selected-border:#ddcdb8;
+  --theme-quote:#f6f0e6; --theme-mention:#eee1cd; --theme-details:#f7f2e9;
+  --theme-focus-ring:rgba(134,102,74,.18); --theme-shadow:rgba(59,49,37,.11);
+}
+
+body.member-page[data-theme="navy"],
+body.member-page[data-theme="navy"] #desk.member-chat {
+  --ink:#1e2f45; --muted:#53647a; --tertiary:#617187;
+  --coral:#3f668c; --coral-dark:#254c73; --coral-soft:#dce7f4;
+  --cream:#edf1f7; --paper:#fdfefe; --sky:#e5ebf2; --line:#d2dce8; --line-strong:#b9c6d6;
+  --member-deep:#254c73; --member-accent:#3f668c; --member-muted:#53647a;
+  --member-canvas:#edf1f7; --member-paper:#f7f9fc; --member-surface:#fdfefe;
+  --member-bubble-in:#fdfefe; --member-bubble-own:#dce7f4; --member-border:#d2dce8;
+  --member-header:#172d4f; --member-header-control:#294467;
+  --member-sidebar:#e5ebf2; --member-sidebar-border:#b9c6d6;
+  --member-conversation:#fdfefe; --member-timeline:#f2f5fa;
+  --theme-header-border:#10223e; --theme-header-hover:#355277;
+  --theme-selected:#ffffff; --theme-selected-border:#c2cfde;
+  --theme-quote:#eaf0f6; --theme-mention:#d8e4f1; --theme-details:#f1f4f8;
+  --theme-focus-ring:rgba(63,102,140,.2); --theme-shadow:rgba(30,47,69,.12);
+}
+
+body.member-page[data-theme="ocean"],
+body.member-page[data-theme="ocean"] #desk.member-chat {
+  --ink:#17373a; --muted:#4b696a; --tertiary:#5c7778;
+  --coral:#2e7476; --coral-dark:#1b6063; --coral-soft:#d8ece8;
+  --cream:#eaf3f1; --paper:#fbfefd; --sky:#e1efed; --line:#cfe1de; --line-strong:#b4d0cc;
+  --member-deep:#1b6063; --member-accent:#2e7476; --member-muted:#4b696a;
+  --member-canvas:#eaf3f1; --member-paper:#f4faf8; --member-surface:#fcfffe;
+  --member-bubble-in:#fcfffe; --member-bubble-own:#d8ece8; --member-border:#cfe1de;
+  --member-header:#134f58; --member-header-control:#28656c;
+  --member-sidebar:#e3f0ee; --member-sidebar-border:#b4d0cc;
+  --member-conversation:#fbfefd; --member-timeline:#f0f8f6;
+  --theme-header-border:#0c3c43; --theme-header-hover:#33747a;
+  --theme-selected:#ffffff; --theme-selected-border:#bed8d4;
+  --theme-quote:#e8f3f0; --theme-mention:#d4e9e5; --theme-details:#eff7f5;
+  --theme-focus-ring:rgba(46,116,118,.18); --theme-shadow:rgba(23,55,58,.11);
+}
+
+body.member-page[data-theme="rose"],
+body.member-page[data-theme="rose"] #desk.member-chat {
+  --ink:#402831; --muted:#725660; --tertiary:#80656e;
+  --coral:#a2566e; --coral-dark:#7a3f52; --coral-soft:#f2dde4;
+  --cream:#f4eeef; --paper:#fffdfd; --sky:#f2e8eb; --line:#ead9de; --line-strong:#d9bdc6;
+  --member-deep:#7a3f52; --member-accent:#a2566e; --member-muted:#725660;
+  --member-canvas:#f4eeef; --member-paper:#faf5f6; --member-surface:#fffdfd;
+  --member-bubble-in:#fffdfd; --member-bubble-own:#f2dde4; --member-border:#ead9de;
+  --member-header:#663b47; --member-header-control:#7c4f5c;
+  --member-sidebar:#f3e8eb; --member-sidebar-border:#d9bdc6;
+  --member-conversation:#fffdfd; --member-timeline:#faf5f6;
+  --theme-header-border:#512c36; --theme-header-hover:#8b5a68;
+  --theme-selected:#ffffff; --theme-selected-border:#e0c9d0;
+  --theme-quote:#f7ecef; --theme-mention:#f0dce2; --theme-details:#f8f1f3;
+  --theme-focus-ring:rgba(162,86,110,.18); --theme-shadow:rgba(64,40,49,.11);
+}
+
+body.member-page[data-theme="plum"],
+body.member-page[data-theme="plum"] #desk.member-chat {
+  --ink:#34283e; --muted:#66556f; --tertiary:#74647c;
+  --coral:#795a8d; --coral-dark:#5d4270; --coral-soft:#e7dff0;
+  --cream:#f1edf4; --paper:#fefcfe; --sky:#eee8f2; --line:#e0d7e6; --line-strong:#cbbdd5;
+  --member-deep:#5d4270; --member-accent:#795a8d; --member-muted:#66556f;
+  --member-canvas:#f1edf4; --member-paper:#f8f5fa; --member-surface:#fefcfe;
+  --member-bubble-in:#fefcfe; --member-bubble-own:#e7dff0; --member-border:#e0d7e6;
+  --member-header:#4b375f; --member-header-control:#614a74;
+  --member-sidebar:#eee8f2; --member-sidebar-border:#cbbdd5;
+  --member-conversation:#fefcfe; --member-timeline:#f7f3f9;
+  --theme-header-border:#392748; --theme-header-hover:#6e5680;
+  --theme-selected:#ffffff; --theme-selected-border:#d4c8dc;
+  --theme-quote:#f1ecf5; --theme-mention:#e7dded; --theme-details:#f4f0f6;
+  --theme-focus-ring:rgba(121,90,141,.18); --theme-shadow:rgba(52,40,62,.11);
+}
+
+body.member-page[data-theme="graphite"],
+body.member-page[data-theme="graphite"] #desk.member-chat {
+  --ink:#273239; --muted:#59676d; --tertiary:#68757b;
+  --coral:#567784; --coral-dark:#3c5964; --coral-soft:#dce7ea;
+  --cream:#eef2f3; --paper:#fcfdfd; --sky:#e7ecee; --line:#d5dfe2; --line-strong:#bbc7cc;
+  --member-deep:#3c5964; --member-accent:#567784; --member-muted:#59676d;
+  --member-canvas:#eef2f3; --member-paper:#f7f9fa; --member-surface:#fcfdfd;
+  --member-bubble-in:#fcfdfd; --member-bubble-own:#dce7ea; --member-border:#d5dfe2;
+  --member-header:#303b42; --member-header-control:#445159;
+  --member-sidebar:#e7ecee; --member-sidebar-border:#bbc7cc;
+  --member-conversation:#fcfdfd; --member-timeline:#f3f6f7;
+  --theme-header-border:#212b30; --theme-header-hover:#515f67;
+  --theme-selected:#ffffff; --theme-selected-border:#c7d1d5;
+  --theme-quote:#edf2f3; --theme-mention:#dae5e8; --theme-details:#f2f5f6;
+  --theme-focus-ring:rgba(86,119,132,.18); --theme-shadow:rgba(39,50,57,.11);
+}
+
+body.member-page[data-theme="indigo"],
+body.member-page[data-theme="indigo"] #desk.member-chat {
+  --ink:#292e4c; --muted:#5b607f; --tertiary:#696e8c;
+  --coral:#6068a0; --coral-dark:#444a83; --coral-soft:#e0e2f2;
+  --cream:#f0f1f8; --paper:#fdfdff; --sky:#eaebf5; --line:#dcdeeb; --line-strong:#c4c7dc;
+  --member-deep:#444a83; --member-accent:#6068a0; --member-muted:#5b607f;
+  --member-canvas:#f0f1f8; --member-paper:#f7f7fb; --member-surface:#fdfdff;
+  --member-bubble-in:#fdfdff; --member-bubble-own:#e0e2f2; --member-border:#dcdeeb;
+  --member-header:#373d75; --member-header-control:#4b538c;
+  --member-sidebar:#eaebf5; --member-sidebar-border:#c4c7dc;
+  --member-conversation:#fdfdff; --member-timeline:#f5f5fa;
+  --theme-header-border:#292e5c; --theme-header-hover:#575f97;
+  --theme-selected:#ffffff; --theme-selected-border:#d0d2e2;
+  --theme-quote:#efeff7; --theme-mention:#dfe1f0; --theme-details:#f3f3f8;
+  --theme-focus-ring:rgba(96,104,160,.18); --theme-shadow:rgba(41,46,76,.11);
+}
+
+/*
+ * A conversation can opt into one palette without recoloring global chrome.
+ * The five --chat-* properties are the public contract for future palettes.
+ */
+body.member-page #desk.member-chat #conversation[data-chat-color="moss"] {
+  --chat-surface:#f5f2e9; --chat-bubble-own:#e3ecd9; --chat-bubble-other:#fffefa;
+  --chat-compose:#fffefa; --chat-accent:#59734f;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="slate"] {
+  --chat-surface:#f3f6f8; --chat-bubble-own:#dfeaf2; --chat-bubble-other:#fdfefe;
+  --chat-compose:#fdfefe; --chat-accent:#4f6d85;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="sage"] {
+  --chat-surface:#f3f8f4; --chat-bubble-own:#dbeade; --chat-bubble-other:#fdfffd;
+  --chat-compose:#fdfffd; --chat-accent:#4e7863;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="sand"] {
+  --chat-surface:#faf6ee; --chat-bubble-own:#eee1cd; --chat-bubble-other:#fffefa;
+  --chat-compose:#fffefa; --chat-accent:#86664a;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="navy"] {
+  --chat-surface:#f2f5fa; --chat-bubble-own:#dce7f4; --chat-bubble-other:#fdfefe;
+  --chat-compose:#fdfefe; --chat-accent:#3f668c;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="ocean"] {
+  --chat-surface:#f0f8f6; --chat-bubble-own:#d8ece8; --chat-bubble-other:#fcfffe;
+  --chat-compose:#fcfffe; --chat-accent:#2e7476;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="rose"] {
+  --chat-surface:#faf5f6; --chat-bubble-own:#f2dde4; --chat-bubble-other:#fffdfd;
+  --chat-compose:#fffdfd; --chat-accent:#a2566e;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="plum"] {
+  --chat-surface:#f7f3f9; --chat-bubble-own:#e7dff0; --chat-bubble-other:#fefcfe;
+  --chat-compose:#fefcfe; --chat-accent:#795a8d;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="graphite"] {
+  --chat-surface:#f3f6f7; --chat-bubble-own:#dce7ea; --chat-bubble-other:#fcfdfd;
+  --chat-compose:#fcfdfd; --chat-accent:#567784;
+}
+body.member-page #desk.member-chat #conversation[data-chat-color="indigo"] {
+  --chat-surface:#f5f5fa; --chat-bubble-own:#e0e2f2; --chat-bubble-other:#fdfdff;
+  --chat-compose:#fdfdff; --chat-accent:#6068a0;
+}
+
+/* Lightweight CSS-only wallpaper presets; no image request or storage cost. */
+body.member-page #desk.member-chat #conversation {
+  --chat-wallpaper:none;
+  --chat-wallpaper-size:auto;
+  --chat-wallpaper-position:0 0;
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="plain"] {
+  --chat-wallpaper:none;
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="paper"] {
+  --chat-wallpaper:repeating-linear-gradient(0deg,transparent 0 27px,color-mix(in srgb,var(--chat-accent) 10%,transparent) 27px 28px);
+  --chat-wallpaper-size:100% 28px;
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="grid"] {
+  --chat-wallpaper:linear-gradient(color-mix(in srgb,var(--chat-accent) 9%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--chat-accent) 9%,transparent) 1px,transparent 1px);
+  --chat-wallpaper-size:24px 24px,24px 24px;
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="dots"] {
+  --chat-wallpaper:radial-gradient(circle,color-mix(in srgb,var(--chat-accent) 14%,transparent) 1.2px,transparent 1.4px);
+  --chat-wallpaper-size:20px 20px;
+  --chat-wallpaper-position:0 0;
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="waves"] {
+  --chat-wallpaper:radial-gradient(ellipse at 50% 100%,transparent 0 10px,color-mix(in srgb,var(--chat-accent) 10%,transparent) 10.5px 11.5px,transparent 12px);
+  --chat-wallpaper-size:32px 18px;
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="linen"] {
+  --chat-wallpaper:repeating-linear-gradient(0deg,transparent 0 3px,color-mix(in srgb,var(--chat-accent) 5%,transparent) 3px 4px),repeating-linear-gradient(90deg,transparent 0 5px,color-mix(in srgb,var(--chat-accent) 4%,transparent) 5px 6px);
+  --chat-wallpaper-size:8px 8px,12px 12px;
+}
+
+/* Shared component mapping: these overrides turn a selected palette into a full theme. */
+body.member-page[data-theme] #desk.member-chat {
+  --chat-surface:var(--member-timeline);
+  --chat-bubble-own:var(--member-bubble-own);
+  --chat-bubble-other:var(--member-bubble-in);
+  --chat-compose:var(--member-surface);
+  --chat-accent:var(--member-accent);
+  color:var(--ink);
+  background:var(--member-canvas);
+}
+
+body.member-page[data-theme] #desk.member-chat .topbar {
+  color:#fff;
+  background:var(--member-header);
+  border-bottom-color:var(--theme-header-border);
+  box-shadow:0 5px 22px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat .topbar .on-brand {
+  color:#fff;
+  background:var(--member-header-control);
+}
+
+body.member-page[data-theme] #desk.member-chat .topbar .on-brand:hover,
+body.member-page[data-theme] #desk.member-chat .topbar .on-brand[aria-expanded="true"] {
+  background:var(--theme-header-hover);
+}
+
+body.member-page[data-theme] #desk.member-chat .topbar .demo-badge {
+  background:var(--member-header-control);
+}
+
+body.member-page[data-theme] #desk.member-chat .workspace {
+  background:var(--member-canvas);
+}
+
+body.member-page[data-theme] #desk.member-chat .sidebar {
+  color:var(--ink);
+  background:var(--member-sidebar);
+  border-right-color:var(--member-sidebar-border);
+  box-shadow:6px 0 20px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat .nav-main button,
+body.member-page[data-theme] #desk.member-chat .nav-row,
+body.member-page[data-theme] #desk.member-chat .sidebar-foot button,
+body.member-page[data-theme] #desk.member-chat .nav-heading h2,
+body.member-page[data-theme] #desk.member-chat .nav-main svg,
+body.member-page[data-theme] #desk.member-chat .row-symbol {
+  color:var(--member-deep);
+}
+
+body.member-page[data-theme] #desk.member-chat .nav-row.selected,
+body.member-page[data-theme] #desk.member-chat #dm-list .nav-row.selected {
+  color:var(--member-deep);
+  background:var(--theme-selected);
+  border-color:var(--theme-selected-border);
+  box-shadow:inset 4px 0 var(--member-accent),0 4px 12px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat #conversation,
+body.member-page[data-theme] #desk.member-chat #conversation .conversation-head {
+  color:var(--ink);
+  background:var(--member-conversation);
+}
+
+body.member-page[data-theme] #desk.member-chat #conversation .conversation-head {
+  border-bottom-color:var(--member-border);
+  box-shadow:0 3px 14px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat #conversation .timeline {
+  background-color:var(--chat-surface);
+  background-image:linear-gradient(180deg,var(--member-conversation),transparent 90px),var(--chat-wallpaper);
+  background-size:auto,var(--chat-wallpaper-size);
+  background-position:0 0,var(--chat-wallpaper-position);
+}
+
+body.member-page[data-theme] #desk.member-chat .message.highlight {
+  background:var(--chat-bubble-own);
+  box-shadow:inset 3px 0 var(--chat-accent);
+}
+
+body.member-page[data-theme] #desk.member-chat .message-bubble {
+  color:var(--ink);
+  background:var(--chat-bubble-other);
+  border-color:var(--member-border);
+  box-shadow:0 5px 16px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat .message.own .message-bubble {
+  color:var(--ink);
+  background:var(--chat-bubble-own);
+  border-color:color-mix(in srgb,var(--chat-accent) 25%,var(--chat-bubble-own));
+}
+
+body.member-page[data-theme] #desk.member-chat .message-bubble .quoted {
+  color:var(--member-muted);
+  background:var(--theme-quote);
+  border-left-color:var(--chat-accent);
+}
+
+body.member-page[data-theme] #desk.member-chat .message-bubble .message-text a {
+  color:var(--chat-accent);
+  text-decoration-color:var(--chat-accent);
+}
+
+body.member-page[data-theme] #desk.member-chat .message-bubble .message-mentions span {
+  color:var(--member-deep);
+  background:var(--theme-mention);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer-area {
+  background:linear-gradient(transparent,var(--member-paper) 20%);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer,
+body.member-page[data-theme] #desk.member-chat .composer textarea {
+  color:var(--ink);
+  background:var(--chat-compose);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer {
+  border-color:var(--member-border);
+  box-shadow:0 10px 28px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer:focus-within {
+  border-color:var(--chat-accent);
+  box-shadow:0 0 0 3px var(--theme-focus-ring),0 10px 28px var(--theme-shadow);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer textarea::placeholder {
+  color:var(--member-muted);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer .send {
+  color:#fff;
+  background:var(--chat-accent);
+  border-color:var(--chat-accent);
+}
+
+body.member-page[data-theme] #desk.member-chat .composer .send:hover {
+  background:var(--member-accent);
+  border-color:var(--member-accent);
+}
+
+body.member-page[data-theme] #desk.member-chat #details {
+  color:var(--ink);
+  background:var(--theme-details);
+  border-left-color:var(--member-border);
+}
+
+body.member-page[data-theme] #desk.member-chat #details .details-title {
+  color:var(--member-deep);
+  background:var(--theme-details);
+}
+
+/* Every choice previews its own palette, independent of the active theme. */
+.theme-swatch {
+  position:relative;
+  overflow:hidden;
+  border-color:var(--line-strong);
+  background:linear-gradient(135deg,var(--swatch-pale,#edf1f4) 0 54%,var(--swatch-dark,#33485e) 55% 100%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.45);
+}
+.theme-swatch::after {
+  content:"";
+  position:absolute;
+  right:4px;
+  bottom:4px;
+  width:8px;
+  height:8px;
+  border:2px solid rgba(255,255,255,.9);
+  border-radius:50%;
+  background:var(--swatch-accent,#4f6d85);
+}
+.theme-swatch[data-theme="moss"] { --swatch-pale:#e3ecd9; --swatch-dark:#31472f; --swatch-accent:#739064; }
+.theme-swatch[data-theme="slate"] { --swatch-pale:#dfeaf2; --swatch-dark:#33485e; --swatch-accent:#6e8da3; }
+.theme-swatch[data-theme="sage"] { --swatch-pale:#dbeade; --swatch-dark:#355744; --swatch-accent:#6f947f; }
+.theme-swatch[data-theme="sand"] { --swatch-pale:#eee1cd; --swatch-dark:#5d4935; --swatch-accent:#aa8561; }
+.theme-swatch[data-theme="navy"] { --swatch-pale:#dce7f4; --swatch-dark:#172d4f; --swatch-accent:#5482ad; }
+.theme-swatch[data-theme="ocean"] { --swatch-pale:#d8ece8; --swatch-dark:#134f58; --swatch-accent:#3c8a8b; }
+.theme-swatch[data-theme="rose"] { --swatch-pale:#f2dde4; --swatch-dark:#663b47; --swatch-accent:#ba6f86; }
+.theme-swatch[data-theme="plum"] { --swatch-pale:#e7dff0; --swatch-dark:#4b375f; --swatch-accent:#9273a4; }
+.theme-swatch[data-theme="graphite"] { --swatch-pale:#dce7ea; --swatch-dark:#303b42; --swatch-accent:#6e8d97; }
+.theme-swatch[data-theme="indigo"] { --swatch-pale:#e0e2f2; --swatch-dark:#373d75; --swatch-accent:#7b83ba; }
+
+@media (prefers-reduced-motion:no-preference) {
+  body.member-page[data-theme] #desk.member-chat :is(.topbar,.sidebar,#conversation,.conversation-head,.timeline,.message-bubble,.composer,#details) {
+    transition:background-color 180ms ease,border-color 180ms ease,color 180ms ease,box-shadow 180ms ease;
+  }
+}

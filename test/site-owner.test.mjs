@@ -80,7 +80,7 @@ test('停止・通報・監査は実際のアクセス境界へ反映され、�
     return request;
   };
   const [aki,mina,nao] = await Promise.all(['aki','mina','nao'].map(demo));
-  const room = (await aki('/api/rooms','POST',{title:'安全確認',description:''})).result.room;
+  const room = (await aki('/api/rooms','POST',{title:'安全確認',description:'',visibility:'public'})).result.room;
   assert.equal((await mina('/api/rooms/'+room+'/join','POST')).status,200);
   const reported = (await aki('/api/rooms/'+room+'/messages','POST',{body:'この投稿だけを報告対象にする'})).result.id;
   await aki('/api/rooms/'+room+'/messages','POST',{body:'報告していない秘密の投稿'});

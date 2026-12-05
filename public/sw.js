@@ -1,4 +1,4 @@
-const cacheName = 'towanote-shell-v20';
+const cacheName = 'towanote-shell-v21';
 const safeAssets = new Set([
   '/',
   '/index.html',
@@ -13,6 +13,15 @@ const safeAssets = new Set([
   '/sticker-ui.js',
   '/emoji-picker.js',
   '/emoji-picker.css',
+  '/appearance-ui.js',
+  '/room-controls.js',
+  '/chat-themes.css',
+  '/chat-themes.js',
+  '/chat-wallpapers.js',
+  '/chat-wallpaper-images.css',
+  '/icons/chat-wallpapers/moss-garden.webp',
+  '/icons/chat-wallpapers/evening-cloud.webp',
+  '/icons/chat-wallpapers/linen-leaf.webp',
   '/sticker.css',
   '/style.css',
   '/member-chat.css',

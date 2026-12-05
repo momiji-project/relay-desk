@@ -1,0 +1,20 @@
+body.member-page #desk.member-chat #conversation[data-wallpaper="moss-garden"] {
+  --chat-wallpaper-size:cover;
+  --chat-wallpaper-position:center;
+  --chat-wallpaper: url('/icons/chat-wallpapers/moss-garden.webp');
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="evening-cloud"] {
+  --chat-wallpaper-size:cover;
+  --chat-wallpaper-position:center;
+  --chat-wallpaper: url('/icons/chat-wallpapers/evening-cloud.webp');
+}
+body.member-page #desk.member-chat #conversation[data-wallpaper="linen-leaf"] {
+  --chat-wallpaper-size:cover;
+  --chat-wallpaper-position:center;
+  --chat-wallpaper: url('/icons/chat-wallpapers/linen-leaf.webp');
+}
+.towa-intro-heading { display:flex; align-items:center; gap:14px; }
+.towa-intro-heading > .avatar { width:62px; height:62px; }
+.towa-intro-heading p { margin:.25rem 0; }
+.towa-intro-options { display:grid; gap:8px; }
+.towa-intro-options p { margin:0; }

@@ -124,7 +124,7 @@ test('グループ予約は参加者が変われば送信せず失敗とし、�
   const clock = scheduleClock(t);
   const [aki,nao] = await Promise.all([demo('aki'),demo('nao')]);
   const group = (await operator('/api/manage/accounts/'+account+'/groups','POST',{
-    title:'予約確認グループ',description:''
+    title:'予約確認グループ',description:'',visibility:'public'
   })).result.room;
   assert.equal((await aki('/api/rooms/'+group+'/join','POST')).status,200);
   const endpoint = '/api/manage/accounts/'+account+'/campaigns';

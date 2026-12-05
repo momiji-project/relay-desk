@@ -28,9 +28,9 @@ test('グループの利用者メッセージから公式個別チャットへ�
   const account=accounts[0].id;
   const other=accounts[1].id;
   const root='/api/manage/accounts/'+account;
-  const group=(await operator(root+'/groups','POST',{title:'個別相談の入口',description:''})).result.room;
+  const group=(await operator(root+'/groups','POST',{title:'個別相談の入口',description:'',visibility:'public'})).result.room;
   const otherGroup=(await operator('/api/manage/accounts/'+other+'/groups','POST',{
-    title:'他窓口',description:''
+    title:'他窓口',description:'',visibility:'public'
   })).result.room;
   assert.equal((await aki('/api/rooms/'+group+'/join','POST')).status,200);
   assert.equal((await aki('/api/rooms/'+otherGroup+'/join','POST')).status,200);

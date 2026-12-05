@@ -36,7 +36,7 @@ test('NGワードはBusinessとグループ・個別の対象範囲を越えな�
   const {operator,account,visitor}=await demoScenario(t);
   const aki=await visitor('aki');
   const root='/api/manage/accounts/'+account;
-  const group=(await operator(root+'/groups','POST',{title:'NG表現の確認',description:''})).result.room;
+  const group=(await operator(root+'/groups','POST',{title:'NG表現の確認',description:'',visibility:'public'})).result.room;
   assert.equal((await aki('/api/rooms/'+group+'/join','POST')).status,200);
   const direct=(await aki('/api/official-accounts/'+account+'/contact','POST',{})).result.room;
   const endpoint=root+'/workflow';

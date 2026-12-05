@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS room_access (
   room TEXT PRIMARY KEY REFERENCES rooms(id),
   invite TEXT NOT NULL UNIQUE,
   mode TEXT NOT NULL CHECK (mode IN ('open','password')),
+  visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','invite')),
   salt TEXT,
   password_hash TEXT,
   updated INTEGER NOT NULL
@@ -34,36 +35,55 @@ function checkedPassword(value,requireThat) {
   return value;
 }
 
-export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=false,isRoomPaused=()=>false}) {
+export function createRoomAccess({
+  store,baseUrl,roomPasswordKey='',publicDemo=false,isRoomPaused=()=>false,isRoomClosed=()=>false
+}) {
   const origin = new URL(baseUrl).origin;
   const entryPath = publicDemo ? '/demo' : '/';
   const attempts = new Map();
   const available = typeof roomPasswordKey === 'string' && roomPasswordKey.length >= 32;
   store.run(roomAccessSchema);
+  const accessColumns = new Set(store.all('PRAGMA table_info(room_access)').map(column=>column.name));
+  if (!accessColumns.has('visibility')) {
+    store.run(`ALTER TABLE room_access ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'
+      CHECK (visibility IN ('public','invite'))`);
+  }
+  store.run('CREATE INDEX IF NOT EXISTS room_access_by_visibility ON room_access(visibility)');
   for (const {id} of store.all(`SELECT r.id FROM rooms r LEFT JOIN room_access a ON a.room=r.id
       WHERE r.kind='room' AND a.room IS NULL`)) {
-    store.run(`INSERT OR IGNORE INTO room_access(room,invite,mode,updated)
-      VALUES (?,?,'open',?)`,id,invitation(),Date.now());
+    store.run(`INSERT OR IGNORE INTO room_access(room,invite,mode,visibility,updated)
+      VALUES (?,?,'open','public',?)`,id,invitation(),Date.now());
   }
 
   function settings(data,requireThat,existing) {
     const mode = data?.access === undefined ? (existing?.mode ?? 'open') : data.access;
     requireThat(mode === 'open' || mode === 'password',400,'参加方法を確認してください。');
-    if (mode === 'open') return {mode,salt:null,passwordHash:null};
+    // `access` was the legacy public-room switch. Keep explicit legacy callers public,
+    // while a newly provisioned configuration with no visibility defaults to invite-only.
+    const legacyPublic = data && Object.hasOwn(data,'access') ? 'public' : 'invite';
+    const visibility = data?.visibility === undefined ? (existing?.visibility ?? legacyPublic) : data.visibility;
+    requireThat(visibility === 'public' || visibility === 'invite',400,'ルームの公開範囲を確認してください。');
+    if (mode === 'open') return {mode,visibility,salt:null,passwordHash:null};
     if (data?.password === undefined && existing?.password_hash) {
-      return {mode,salt:existing.salt,passwordHash:existing.password_hash};
+      return {mode,visibility,salt:existing.salt,passwordHash:existing.password_hash};
     }
     requireThat(available,503,'パスワード付きルームは現在準備中です。');
     const password = checkedPassword(data?.password,requireThat);
     const salt = randomBytes(16).toString('hex');
     const passwordHash = createHmac('sha256',roomPasswordKey).update(salt).update('\0').update(password).digest('hex');
-    return {mode,salt,passwordHash};
+    return {mode,visibility,salt,passwordHash};
   }
 
-  function provision(room,configuration={mode:'open',salt:null,passwordHash:null}) {
-    store.run(`INSERT INTO room_access(room,invite,mode,salt,password_hash,updated)
-      VALUES (?,?,?,?,?,?) ON CONFLICT(room) DO NOTHING`,room,invitation(),configuration.mode,
-    configuration.salt,configuration.passwordHash,Date.now());
+  function provision(room,configuration={}) {
+    const normalized = {
+      mode:configuration.mode ?? 'open',
+      visibility:configuration.visibility ?? 'invite',
+      salt:configuration.salt ?? null,
+      passwordHash:configuration.passwordHash ?? null
+    };
+    store.run(`INSERT INTO room_access(room,invite,mode,visibility,salt,password_hash,updated)
+      VALUES (?,?,?,?,?,?,?) ON CONFLICT(room) DO NOTHING`,room,invitation(),normalized.mode,
+    normalized.visibility,normalized.salt,normalized.passwordHash,Date.now());
     return store.get('SELECT * FROM room_access WHERE room=?',room);
   }
 
@@ -94,11 +114,14 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
   }
 
   function authorizeJoin(room,uid,password,requireThat,scope) {
-    const record = store.get(`SELECT a.room,a.mode,a.salt,a.password_hash
+    const record = store.get(`SELECT a.room,a.mode,a.visibility,a.salt,a.password_hash
       FROM room_access a JOIN rooms r ON r.id=a.room
       WHERE a.room=? AND r.kind='room'`,room);
     requireThat(record,404,'公開ルームが見つかりません。');
-    if (!store.get('SELECT 1 FROM members WHERE room=? AND uid=?',room,uid)) {
+    const joined=store.get('SELECT 1 FROM members WHERE room=? AND uid=?',room,uid);
+    if (!joined) requireThat(record.visibility === 'public',403,'このグループへの参加には招待URLが必要です。');
+    requireThat(!isRoomClosed(room),409,'このグループは解散され、読み取り専用です。');
+    if (!joined) {
       requireThat(!isRoomPaused(room),403,'このグループへの新規参加は一時停止中です。');
       verify(record,password,requireThat,uid,scope);
     }
@@ -107,7 +130,7 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
 
   function accessView(record) {
     const encoded = encodeURIComponent(record.invite);
-    return {mode:record.mode,locked:record.mode==='password',
+    return {mode:record.mode,visibility:record.visibility,locked:record.mode==='password',
       inviteUrl:origin+entryPath+'?invite='+encoded,qrUrl:'/api/invites/'+encoded+'/qr',updated:record.updated};
   }
 
@@ -115,6 +138,7 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
     const record = store.get(`SELECT a.* FROM room_access a JOIN rooms r ON r.id=a.room
       WHERE a.room=? AND r.kind='room' AND r.owner=?`,room,actorUid);
     requireThat(record,404,'ルームの招待設定を表示できません。');
+    requireThat(!isRoomClosed(room),409,'解散済みグループの招待設定は変更できません。');
     return accessView(record);
   }
 
@@ -123,9 +147,9 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
     const current = store.get('SELECT * FROM room_access WHERE room=?',room);
     const configuration = settings(data,requireThat,current);
     requireThat(data?.rotate === undefined || typeof data.rotate === 'boolean',400,'招待URLの設定を確認してください。');
-    store.run(`UPDATE room_access SET invite=?,mode=?,salt=?,password_hash=?,updated=? WHERE room=?`,
-      data?.rotate ? invitation() : current.invite,configuration.mode,configuration.salt,
-      configuration.passwordHash,Date.now(),room);
+    store.run(`UPDATE room_access SET invite=?,mode=?,visibility=?,salt=?,password_hash=?,updated=? WHERE room=?`,
+      data?.rotate ? invitation() : current.invite,configuration.mode,configuration.visibility,
+      configuration.salt,configuration.passwordHash,Date.now(),room);
     return getInvite(room,actorUid,requireThat);
   }
 
@@ -151,7 +175,7 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
       EXISTS(SELECT 1 FROM members WHERE room=r.id AND uid=?) AS joined,
       r.owner=? AS owner FROM room_access a JOIN rooms r ON r.id=a.room
       WHERE a.invite=? AND r.kind='room'`,user.id,user.id,invite);
-    requireThat(record,404,'この招待URLは利用できません。');
+    requireThat(record && !isRoomClosed(record.room),404,'この招待URLは利用できません。');
     if (!action && method === 'GET') {
       json(res,200,{room:record.room,title:record.title,description:record.description,
         members:record.members,joined:!!record.joined,locked:record.mode==='password'});
@@ -172,6 +196,8 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
     if (action === 'qr' && method === 'GET') {
       requireThat(record.owner,403,'QRコードはルーム管理者だけが表示できます。');
       const svg = await qrSvg(origin+entryPath+'?invite='+encodeURIComponent(invite));
+      const current=store.get("SELECT a.invite FROM room_access a JOIN rooms r ON r.id=a.room WHERE a.room=? AND r.owner=?",record.room,user.id);
+      requireThat(!isRoomClosed(record.room) && current?.invite===invite,404,'この招待URLは利用できません。');
       res.writeHead(200,{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'private, no-store',
         'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox"}).end(svg);
       return true;

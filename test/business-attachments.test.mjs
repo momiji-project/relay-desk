@@ -183,7 +183,7 @@ test('公式1対1の添付を利用者とBusinessが双方向で送受信でき�
 test('公式グループでもBusiness添付を同じ会話参加者だけへ届ける',async t=>{
   const {url,operator,member,account}=await setup(t);
   const accountRoot='/api/manage/accounts/'+account;
-  const group=(await operator(accountRoot+'/groups','POST',{title:'添付グループ',description:''})).result.room;
+  const group=(await operator(accountRoot+'/groups','POST',{title:'添付グループ',description:'',visibility:'public'})).result.room;
   assert.equal((await member('/api/rooms/'+group+'/join','POST')).status,200);
   const peer=browser(url);
   assert.equal((await peer('/api/demo','POST',{id:'nao'})).status,200);

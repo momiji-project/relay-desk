@@ -168,6 +168,7 @@ export function createBusiness({store,media,demo=false}={}) {
   const imageEnabled = !!media || demo;
   let sweeping = null;
   let pausedAccount = () => false;
+  let closedGroup = () => false;
   let publisher = null;
   let scheduler = null;
 
@@ -179,6 +180,7 @@ export function createBusiness({store,media,demo=false}={}) {
 
   function targetRows(account, audience) {
     if (audience.kind === 'group') {
+      if (closedGroup(audience.room)) return [];
       return store.all(`SELECT r.id,r.title,
         (SELECT count(*) FROM members mx JOIN users ux ON ux.id=mx.uid
           WHERE mx.room=r.id AND ux.provider<>'official') AS count
@@ -206,6 +208,7 @@ export function createBusiness({store,media,demo=false}={}) {
   function eligibleSnapshotRooms(account,audience,snapshot) {
     if (!Array.isArray(snapshot)) return {failure:'invalid_snapshot',rooms:[]};
     if (audience.kind === 'group') {
+      if (closedGroup(audience.room)) return {failure:'group_closed',rooms:[]};
       const current = targetBinding(account,audience);
       if (JSON.stringify(current) !== JSON.stringify(snapshot)) return {failure:'audience_changed',rooms:[]};
       const rooms = targetRows(account,audience);
@@ -312,7 +315,7 @@ export function createBusiness({store,media,demo=false}={}) {
     const allDirectCount = store.get(`SELECT count(*) AS count FROM operator_threads t
       LEFT JOIN business_subscriptions s ON s.account=t.account AND s.room=t.room
       WHERE t.account=? AND coalesce(s.subscribed,1)=1`,account)?.count || 0;
-    return {groups,direct,allDirectCount};
+    return {groups:groups.filter(group=>!closedGroup(group.id)),direct,allDirectCount};
   }
 
   async function loadAsset(record) {
@@ -723,11 +726,23 @@ export function createBusiness({store,media,demo=false}={}) {
     return store.get(`SELECT min(scheduled_at) AS at FROM business_campaign_schedules
       WHERE state='scheduled'`)?.at ?? null;
   }
+  function cancelClosedGroupSchedules(room) {
+    store.transaction(()=>{
+      const scheduled=store.all(`SELECT c.id,s.scheduled_by FROM business_campaign_schedules s
+        JOIN business_campaigns c ON c.id=s.campaign JOIN operator_groups g ON g.account=c.account
+        WHERE g.room=? AND s.state='scheduled'`,room);
+      for (const row of scheduled) {
+        const audience=parsed(store.get('SELECT audience FROM business_campaigns WHERE id=?',row.id)?.audience,{});
+        if (audience.kind==='group' && audience.room===room) failSchedule(row,'group_closed',Date.now());
+      }
+    });
+  }
+  const setRoomClosedGuard=guard=>{ closedGroup=typeof guard==='function'?guard:()=>false; };
   const setPauseGuard = guard => { pausedAccount = typeof guard === 'function' ? guard : () => false; };
   const setPublisher = value => { publisher = typeof value === 'function' ? value : null; };
   const setScheduler = value => { scheduler = typeof value === 'function' ? value : null; };
   return {
     manageRoute,memberRoute,decorateInbox,extension,sweep,runDue,nextScheduledAt,
-    setPauseGuard,setPublisher,setScheduler,imageEnabled
+    setPauseGuard,setRoomClosedGuard,cancelClosedGroupSchedules,setPublisher,setScheduler,imageEnabled
   };
 }

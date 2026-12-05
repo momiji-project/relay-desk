@@ -8,6 +8,7 @@ const scheduleFailures = {
   audience_changed:'グループの参加者が変わりました。配信先をもう一度確認してください。',
   no_recipients:'配信を受け取れる利用者がいません。',
   business_paused:'このアカウントの配信は停止中です。',
+  group_closed:'配信先のグループは解散済みです。',
   campaign_changed:'配信内容が変わりました。内容を確認してください。',
   account_missing:'Businessアカウントを確認してください。',
   scheduler_unavailable:'予約時刻の処理を開始できませんでした。',

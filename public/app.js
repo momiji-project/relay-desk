@@ -4,6 +4,9 @@ import { businessProfileCard } from './business-profile.js';
 import { avatarImageSize, defaultAvatar, findAnimal, isCustomAvatar, otherAvatars, zodiacAvatars } from './avatars.js';
 import { findReaction, findSticker, mascotReactions } from './stickers.js';
 import { emojiPicker, insertEmoji } from './emoji-picker.js';
+import { chatThemes, findChatTheme } from './chat-themes.js';
+import { appearanceForm } from './appearance-ui.js';
+import { closeGroupForm, roomVisibilityField } from './room-controls.js';
 import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
 import { attachmentAccept, canonicalAttachmentType, attachmentFormatMessage } from './attachment-formats.js';
 import { attachmentMediaCard, generateAttachmentPreview, storeAttachmentPreview } from './attachment-preview.js';
@@ -19,20 +22,49 @@ const state = {
   me:null, inbox:[], current:null, rows:[], pins:[], members:[], older:false, jump:false,
   modes:new Map(), sending:new Set(), generation:0, stream:null, timer:null, session:null,
   uploads:new Map(), mentions:new Map(), privateQuotes:new Map(), detailTab:'about', mediaTab:'links',
-  library:new Map(), note:new Map(), tasks:new Map(), articles:new Map(), installPrompt:null, detailsOpen:false
+  library:new Map(), note:new Map(), tasks:new Map(), articles:new Map(), installPrompt:null, detailsOpen:false, appearance:{}
 };
 const currentRoom = () => state.inbox.find(room => room.id === state.current);
-const themes = [
-  {id:'slate', name:'ブルーグレー', description:'すっきりした青みのあるグレー', chrome:'#f7f9fc'},
-  {id:'sage', name:'セージ', description:'やわらかな緑と落ち着いた白', chrome:'#f4f8f5'},
-  {id:'sand', name:'サンド', description:'ノートの紙に近い、あたたかな色', chrome:'#fbf8f1'}
-];
-const themeKey = 'towanote-appearance';
-let activeTheme = themes.find(theme => theme.id === localStorage.getItem(themeKey)) || themes[0];
+const themeKey='towanote-appearance';
+const tutorialKey=uid=>'towanote-guide-shown:'+uid;
+function readThemePreference(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+let activeTheme=findChatTheme(readThemePreference(themeKey)) || chatThemes[0];
+let appearanceWrite=Promise.resolve();
 function applyTheme(theme) {
-  activeTheme = theme;
-  document.body.dataset.theme = theme.id;
-  document.querySelector('meta[name="theme-color"]').content = theme.chrome;
+  activeTheme=theme;
+  document.body.dataset.theme=theme.id;
+  document.querySelector('meta[name="theme-color"]').content=theme.chrome;
+}
+function applyChatAppearance() {
+  const room=currentRoom();
+  const personal=room?.personalAppearance;
+  const shared=room?.sharedAppearance;
+  const color=personal?.color ?? shared?.color ?? state.appearance.color;
+  const wallpaper=personal?.wallpaper ?? shared?.wallpaper ?? state.appearance.wallpaper ?? 'plain';
+  const surface=$('conversation');
+  if (color) surface.dataset.chatColor=color;
+  else delete surface.dataset.chatColor;
+  surface.dataset.wallpaper=wallpaper;
+}
+function saveAppearance(changes) {
+  const uid=state.me?.id;
+  const task=appearanceWrite.then(async()=>{
+    if (!uid || state.me?.id!==uid) return;
+    const saved=await api('/api/appearance','PATCH',changes);
+    if (state.me?.id!==uid) return;
+    state.appearance=saved;
+    const theme=findChatTheme(saved.theme);
+    if (theme) {
+      applyTheme(theme);
+      try { localStorage.setItem(themeKey+':'+uid,theme.id); } catch { /* The account copy is authoritative. */ }
+    }
+    applyChatAppearance();
+    return saved;
+  });
+  appearanceWrite=task.catch(()=>{});
+  return task;
 }
 applyTheme(activeTheme);
 let toastTimeout;
@@ -601,7 +633,9 @@ function nicknameOnboarding() {
       submit.disabled = avatarField.disabled = true;
       try {
         const result = await api('/api/profile','PATCH',{name:nickname,avatar:profile.avatar,avatarImage:profile.avatarImage});
-        Object.assign(state.me,result);
+        const {appearance,...savedProfile}=result;
+        Object.assign(state.me,savedProfile);
+        state.appearance=appearance || state.appearance;
         dialog.close();
         resolve();
       } finally { submit.disabled = avatarField.disabled = false; }
@@ -724,9 +758,10 @@ function detailsAbout(room) {
     pinPanel.append(card);
   }
   if (!state.pins.length) pinPanel.append(empty('アナウンスはまだありません'));
-  const invite = room.kind==='room' && room.owner===state.me.id ?
+  const manageable=room.kind==='room' && room.owner===state.me.id && !room.closed;
+  const invite = manageable ?
     button('招待URLと参加設定',call(() => roomAccessDialog(room)),{class:'button wide',icon:'link'}) : null;
-  const leave = room.kind==='room' && room.owner!==state.me.id ? button('このルームから退出',() => {
+  const leave = room.kind==='room' && room.owner!==state.me.id && !room.closed ? button('このルームから退出',() => {
     confirmDialog('ルームから退出しますか？','再参加するまで、会話履歴や新しいメッセージは表示されません。','退出する',async () => {
       await api('/api/rooms/'+room.id+'/leave','POST'); await updateInbox(); await selectRoom(initialConversation());
     });
@@ -737,7 +772,19 @@ function detailsAbout(room) {
     button(room.muted?'通知ミュートを解除':'通知をミュート',call(() => preferences({muted:!room.muted})),
       {icon:room.muted?'mute':'bell','aria-pressed':String(!!room.muted)}));
   return e('div',{class:'details-pane',role:'tabpanel'},
-    e('div',{class:'details-main'},e('span',{class:'room-kind',icon:room.kind==='room'?'group3':'lock'},type),e('h3',{},room.title),e('p',{},description)),invite,tools,pinPanel,memberPanel,leave);
+    e('div',{class:'details-main'},e('span',{class:'room-kind',icon:room.kind==='room'?'group3':'lock'},type),e('h3',{},room.title),e('p',{},description)),invite,tools,
+    button('この会話だけの見た目',()=>appearanceDialog('personal',room),{class:'button wide',icon:'palette'}),
+    room.kind==='room' && room.owner===state.me.id && !room.closed ?
+      button('グループの標準の見た目',()=>appearanceDialog('shared',room),{class:'button wide',icon:'palette'}):null,
+    pinPanel,memberPanel,leave,manageable?button('グループを解散',()=>{
+      const form=closeGroupForm(room.title,async confirmation=>{
+        await api('/api/rooms/'+encodeURIComponent(room.id)+'/close','POST',{confirmation});
+        if (form.isConnected) closeDialog();
+        await updateInbox();
+        toast('グループを解散しました。');
+      });
+      openDialog('グループを解散',form);
+    },{class:'text-button subtle-action'}):null);
 }
 function libraryKey(room,kind) { return room+':'+kind; }
 function revalidateSharedLinks() {
@@ -902,12 +949,12 @@ function detailsTasks(room) {
       input.disabled = false;
     }
   }));
-  const list = e('div',{class:'task-list','aria-live':'polite'},...taskRows(room.id,record));
-  return e('div',{class:'details-pane',role:'tabpanel'},e('p',{class:'pane-intro'},'会話から生まれた「あとでやる」を、みんなで確認できます。'),form,list);
+  const list = e('div',{class:'task-list','aria-live':'polite'},...taskRows(room.id,record,room.closed));
+  return e('div',{class:'details-pane',role:'tabpanel'},e('p',{class:'pane-intro'},'会話から生まれた「あとでやる」を、みんなで確認できます。'),room.closed?null:form,list);
 }
-function taskRows(room,record) {
+function taskRows(room,record,closed) {
   return record?.items?.map(task => {
-    const check=e('input',{type:'checkbox','aria-label':task.title,checked:!!task.done});
+    const check=e('input',{type:'checkbox','aria-label':task.title,checked:!!task.done,disabled:!!closed});
     check.checked=!!task.done;
     check.addEventListener('change',call(async () => {
       check.disabled = true;
@@ -938,7 +985,7 @@ async function loadTasks(room) {
   if (room!==state.current || state.detailTab!=='tasks') return;
   if (!previous?.items) renderDetails();
   else if (JSON.stringify(previous.items)!==JSON.stringify(record.items)) {
-    $('details').querySelector('.task-list')?.replaceChildren(...taskRows(room,record));
+    $('details').querySelector('.task-list')?.replaceChildren(...taskRows(room,record,currentRoom()?.closed));
   }
 }
 function articleRows(room,record) {
@@ -1151,9 +1198,11 @@ function createRoomDialog() {
     password.disabled=access.value!=='password'; password.required=!password.disabled;
     if (!password.disabled) password.focus();
   });
+  const visibility=roomVisibilityField();
   const submit = e('button',{class:'button primary',type:'submit'},'グループを作成');
   const form = e('form',{class:'stack'},e('label',{for:'room-name'},'ルーム名'),title,
     e('label',{for:'room-description'},'ルームの説明（任意）'),desc,
+    e('label',{},'公開範囲'),visibility,
     e('label',{for:'room-access'},'参加方法'),access,
     e('label',{for:'room-password'},'参加パスワード'),password,
     e('p',{class:'form-note',icon:'info'},'作成後に招待URLとQRコードを発行できます。パスワードはURLに含まれません。'),
@@ -1162,7 +1211,7 @@ function createRoomDialog() {
     event.preventDefault();
     submit.disabled = true;
     try {
-      const payload={title:title.value,description:desc.value,access:access.value};
+      const payload={title:title.value,description:desc.value,access:access.value,visibility:visibility.value};
       if (access.value==='password') payload.password=password.value;
       const {room} = await api('/api/rooms','POST',payload);
       closeDialog();
@@ -1195,9 +1244,10 @@ function roomJoinDialog(room,endpoint,token) {
 }
 
 async function roomAccessDialog(room) {
-  openDialog('招待URLと参加設定',empty('招待設定を読み込んでいます…'));
+  const loading=empty('招待設定を読み込んでいます…');
+  openDialog('招待URLと参加設定',loading);
   let access=await api('/api/rooms/'+room.id+'/access');
-  if (!$('dialog').open) return;
+  if (!loading.isConnected || !$('dialog').open) return;
   const link=e('input',{class:'invite-url',readonly:true,'aria-label':'招待URL'});
   const qr=e('img',{class:'invite-qr',alt:'このグループの招待QRコード'});
   const updateInvitation=()=>{
@@ -1213,6 +1263,7 @@ async function roomAccessDialog(room) {
     e('option',{value:'open'},'誰でも参加できる'),
     e('option',{value:'password'},'パスワードを知っている人だけ'));
   mode.value=access.mode;
+  const visibility=roomVisibilityField(access.visibility==='public'?'public':'invite');
   const password=e('input',{type:'password',minlength:8,maxlength:72,autocomplete:'new-password',
     placeholder:access.locked?'変更する場合だけ入力':'8〜72文字','aria-label':'新しい参加パスワード'});
   password.disabled=mode.value!=='password';
@@ -1223,13 +1274,13 @@ async function roomAccessDialog(room) {
     if(!password.disabled) password.focus();
   });
   const save=e('button',{class:'button primary',type:'submit'},'参加設定を保存');
-  const form=e('form',{class:'stack'},e('label',{},'参加方法'),mode,e('label',{},'参加パスワード'),password,
+  const form=e('form',{class:'stack'},e('label',{},'公開範囲'),visibility,e('label',{},'参加方法'),mode,e('label',{},'参加パスワード'),password,
     e('p',{class:'form-note',icon:'lock'},'現在のパスワードを表示することはできません。新しいパスワードを入力すると更新されます。'),
     e('div',{class:'form-actions'},save));
   form.addEventListener('submit',call(async event=>{
     event.preventDefault(); save.disabled=true;
     try {
-      const payload={access:mode.value};
+      const payload={access:mode.value,visibility:visibility.value};
       if (password.value) payload.password=password.value;
       access=await api('/api/rooms/'+room.id+'/access','PATCH',payload);
       password.value=''; updateInvitation(); toast('参加設定を保存しました。');
@@ -1279,7 +1330,7 @@ function confirmDialog(title,body,action,work) {
   openDialog(title,e('p',{class:'form-copy'},body),
     e('div',{class:'form-actions'},button('キャンセル',closeDialog),confirm));
 }
-async function accountDialog() {
+async function accountDialog(focusNotificationEmail=false) {
   const loading=empty('設定を読み込んでいます…');
   openDialog('プロフィールと設定',loading);
   const [profile,contact,notifications] = await Promise.all([
@@ -1320,7 +1371,7 @@ async function accountDialog() {
       const changes={name:name.value.trim(),avatar:draft.avatar,avatarImage:draft.avatarImage};
       if (reads.checked!==!!draft.shareReads) changes.shareReads=reads.checked;
       if (groupReadNames.checked!==!!draft.shareGroupReadNames) changes.shareGroupReadNames=groupReadNames.checked;
-      const updated=await api('/api/profile','PATCH',changes);
+      const {appearance:_appearance,...updated}=await api('/api/profile','PATCH',changes);
       Object.assign(draft,updated);
       delete draft.avatarImage;
       reads.checked=!!updated.shareReads;
@@ -1362,12 +1413,14 @@ async function accountDialog() {
   const signout=e('div',{class:'sign-out'},button('サインアウト',call(async()=>{
     await removePushSubscription();
     await api('/api/logout','POST');
+    sessionStorage.removeItem(tutorialKey(state.me.id));
     const prefixes=['relay-draft:','relay-send:'].map(prefix=>prefix+state.me.id+':');
     for (const key of Object.keys(sessionStorage).filter(key=>prefixes.some(prefix=>key.startsWith(prefix)))) sessionStorage.removeItem(key);
     location.replace(entryPath);
   }),{icon:'logout'}));
   $('dialog-body').replaceChildren(profileForm,contactSection,noticeSection,installSection,signout);
-  name.focus();
+  if (focusNotificationEmail) email.focus();
+  else name.focus();
 }
 function notificationSection(settings) {
   const group=e('div',{class:'notice-modes',role:'radiogroup','aria-label':'通知の受け取り方'});
@@ -1523,6 +1576,7 @@ function attachmentCards(items=[]) {
 function openMessageMenu(m) {
   const room=currentRoom();
   const owned=m.uid===state.me.id;
+  if (room?.closed) return;
   const conversation=room?.businessMode!=='broadcast';
   const options=[button('リアクション',()=>reactionDialog(m),{icon:'smile'})];
   if (conversation) options.unshift(button('返信',()=>{closeDialog();mode('reply',m);},{icon:'reply'}));
@@ -1607,7 +1661,7 @@ function reactionCounter(message,reaction) {
   const control=button(mascot?String(reaction.count):reaction.emoji+' '+reaction.count,call(()=>
     messageAction(message,'reaction',{enabled:!pressed,emoji:reaction.emoji})),
   {class:'reaction'+(mascot?' towa-sticker-reaction':'')+(pressed?' active':''),
-    'aria-pressed':String(pressed),'aria-label':(mascot?.label || reaction.emoji)+' '+reaction.count+'件'});
+    disabled:!!currentRoom()?.closed,'aria-pressed':String(pressed),'aria-label':(mascot?.label || reaction.emoji)+' '+reaction.count+'件'});
   if (mascot) control.prepend(reactionArt(mascot));
   return control;
 }
@@ -1624,7 +1678,7 @@ function messagePanel(m) {
   }),{class:'quoted','aria-label':m.reply_body?m.reply_name+'さんの返信元へ移動':'返信元は表示できません',disabled:!m.reply_body}) : null;
   if (reply) reply.append(e('span',{icon:'reply'}),e('strong',{},m.reply_body ? m.reply_name : '返信元'),e('span',{},m.reply_body || '削除されました'));
   const reactions = (m.reactions || []).map(reaction=>reactionCounter(m,reaction));
-  if (!m.deleted) reactions.push(iconButton('リアクションを追加','smile',() => reactionDialog(m),{class:'icon reaction-add'}));
+  if (!m.deleted && !currentRoom()?.closed) reactions.push(iconButton('リアクションを追加','smile',() => reactionDialog(m),{class:'icon reaction-add'}));
   const mentions=m.mentions?.length?e('div',{class:'message-mentions','aria-label':'メンション'},...m.mentions.map(person=>e('span',{},'@'+person.name))):null;
   const receipts=owned && (currentRoom()?.kind==='room' || state.me.shareReads) && !m.deleted && currentRoom()?.memberReceipts!==false ?
     button('既読を確認',call(()=>receiptDialog(m)),{class:'receipt-button',icon:'checkCircle'}):null;
@@ -1642,7 +1696,7 @@ function messagePanel(m) {
           e('b',{},m.quote.name || 'グループからの引用'),e('span',{},m.quote.body)) : null,
           !m.deleted && m.business ? e('span',{class:'business-message-label'},'公式配信') : null,
           body,officialCard,articleCard,!m.deleted && m.attachments?.length?attachmentCards(m.attachments):null),
-        m.deleted ? null : tools),
+        m.deleted || currentRoom()?.closed ? null : tools),
       !m.deleted?e('div',{class:'message-meta'},e('div',{class:'reactions'},...reactions),receipts):null));
   bindLongPress(article,m);
   return article;
@@ -1728,9 +1782,9 @@ function renderComposer(reset = false) {
   const field = $('composer-text');
   if (reset) field.value = status?.type==='edit' ? status.value : readDraft(room.id);
   const broadcast = room.businessMode==='broadcast';
-  $('composer').hidden=broadcast;
-  if (broadcast) {
-    $('composer-note').textContent='この会話は配信専用です。';
+  $('composer').hidden=broadcast || room.closed;
+  if (broadcast || room.closed) {
+    $('composer-note').textContent=room.closed?'このグループは解散済みです。履歴は閲覧できます。':'この会話は配信専用です。';
     $('composer-note').classList.add('business-feed-note');
     return;
   }
@@ -1890,13 +1944,15 @@ async function handleAttachments(files) {
 
 async function updateInbox() {
   const previousMode=currentRoom()?.businessMode;
+  const previousClosed=currentRoom()?.closed;
   const previousReceipts=currentRoom()?.memberReceipts;
   const previousProfile=currentRoom()?.businessProfile;
   state.inbox = await api('/api/inbox');
+  applyChatAppearance();
   renderNav();
   const nextProfile=currentRoom()?.businessProfile;
   if (previousProfile?.id!==nextProfile?.id || previousProfile?.revision!==nextProfile?.revision) renderHeader();
-  if (currentRoom()?.businessMode!==previousMode) {
+  if (currentRoom()?.businessMode!==previousMode || currentRoom()?.closed!==previousClosed) {
     menuFetchedAt=0;
     renderComposer();
     renderTimeline();
@@ -1940,11 +1996,12 @@ function renderBusinessMenu(room,data,path,generation) {
     renderComposer();
     renderTimeline();
   }
-  const value=JSON.stringify(data);
+  const value=JSON.stringify([data,!!room.closed]);
   if (value===menuValue) return;
   const host=$('business-menu-host');
   const isOpen=host.querySelector('details')?.open;
-  const insertText=data.mode==='broadcast' ? null : text=>{
+  const insertText=data.mode==='broadcast' || room.closed ? null : text=>{
+    if (currentRoom()?.closed) return;
     if (state.modes.get(room.id)?.type==='edit') {
       toast('メッセージの編集を終えてからお使いください。');
       return;
@@ -1991,6 +2048,7 @@ async function selectRoom(id, target) {
   if (state.current !== id) remember();
   const generation = ++state.generation;
   state.current = id || null;
+  applyChatAppearance();
   if (state.detailTab==='articles' && currentRoom()?.kind!=='room') state.detailTab='about';
   state.jump = !!target;
   state.rows = [];
@@ -2203,20 +2261,52 @@ function settingsBack() {
   return button('‹ 設定に戻る',workspaceSettings,{class:'button settings-back'});
 }
 function themeDialog() {
-  const list = e('div',{class:'settings-menu'});
-  for (const theme of themes) {
-    const option = button('',() => {
+  const list=e('div',{class:'settings-menu'});
+  const status=e('p',{class:'form-copy',role:'status'});
+  for (const theme of chatThemes) {
+    const option=button('',async()=>{
+      if (theme===activeTheme || option.disabled) return;
+      const previous=activeTheme;
+      for (const item of list.children) item.disabled=true;
       applyTheme(theme);
-      localStorage.setItem(themeKey,theme.id);
       for (const item of list.children) item.setAttribute('aria-pressed',String(item===option));
-    },{class:'settings-item','aria-pressed':String(theme===activeTheme)});
+      try {
+        await saveAppearance({theme:theme.id});
+        status.textContent='テーマを保存しました。';
+      } catch (error) {
+        applyTheme(previous);
+        for (const item of list.children) item.setAttribute('aria-pressed',String(item.dataset.themeOption===previous.id));
+        status.textContent=error.message;
+      } finally {
+        for (const item of list.children) item.disabled=false;
+        if (option.isConnected) option.focus({preventScroll:true});
+      }
+    },{class:'settings-item','data-theme-option':theme.id,'aria-pressed':String(theme===activeTheme)});
     option.append(e('span',{class:'theme-swatch','data-theme':theme.id,'aria-hidden':'true'}),
       e('span',{class:'settings-item-copy'},e('b',{},theme.name),e('small',{},theme.description)),
       e('span',{class:'theme-check',icon:'check'}));
     list.append(option);
   }
-  openDialog('テーマを変更',settingsBack(),list);
+  openDialog('テーマを変更',settingsBack(),status,list);
   list.querySelector('[aria-pressed="true"]').focus();
+}
+function appearanceDialog(scope,room) {
+  const global=scope==='global';
+  const shared=scope==='shared';
+  const values=global ? state.appearance : shared ? room.sharedAppearance : room.personalAppearance;
+  const title=global?'全体の壁紙とメッセージ色':shared?'グループの標準の見た目':'この会話だけの見た目';
+  const form=appearanceForm({scope,values,onSave:async changes=>{
+    if (global) { await saveAppearance(changes); return; }
+    const path='/api/rooms/'+encodeURIComponent(room.id)+'/appearance'+(shared?'/shared':'');
+    const updated=await api(path,'PATCH',changes);
+    const saved=state.inbox.find(item=>item.id===room.id);
+    if (saved) {
+      saved.personalAppearance=updated.personal;
+      saved.sharedAppearance=updated.shared;
+      applyChatAppearance();
+    }
+  }});
+  openDialog(title,...(global?[settingsBack()]:[]),form);
 }
 async function devicesDialog() {
   const list=e('div',{class:'device-list',role:'region','aria-label':'ログイン中の端末一覧'},empty('読み込んでいます…'));
@@ -2280,9 +2370,10 @@ function workspaceSettings() {
     e('span',{class:'settings-item-copy'},e('b',{},title),e('small',{},description)),
     e('span',{class:'settings-item-arrow',icon:'arrow'}));
   openDialog('設定',e('div',{class:'settings-menu'},
-    setting('profile-settings','プロフィールと通知','ニックネームや通知方法を変更する','user',call(accountDialog)),
+    setting('profile-settings','プロフィールと通知','ニックネームや通知方法を変更する','user',call(()=>accountDialog())),
     setting('device-settings','ログイン中の端末','ログインの確認と端末ごとのログアウト','lock',call(devicesDialog)),
     setting('theme-settings','テーマを変更',activeTheme.name,'palette',themeDialog),
+    setting('wallpaper-settings','全体の壁紙とメッセージ色','会話の既定の見た目を変更する','palette',()=>appearanceDialog('global')),
     setting('official-contact','Businessへのお問い合わせ','公式窓口でチャットする','chat',call(showContact)),
     setting('support-contact','運営へのお問い合わせ','フォームでTowaNoteの運営に送る','help',supportContactDialog),
     setting('help','使い方','チャットの基本操作を見る','help',showHelp)));
@@ -2291,7 +2382,7 @@ $('workspace-settings').onclick = workspaceSettings;
 $('start-dm').onclick = () => discover(true);
 $('create-room').onclick = createRoomDialog;
 $('global-search').onclick = searchDialog;
-$('account').onclick = call(accountDialog);
+$('account').onclick = call(()=>accountDialog());
 $('show-nav').onclick = () => setNavOpen($('show-nav').getAttribute('aria-expanded')!=='true');
 $('drawer-scrim').onclick = () => {
   if ($('desk').classList.contains('nav-open')) { setNavOpen(false); $('show-nav').focus(); }
@@ -2322,12 +2413,39 @@ $('emoji').onclick = () => {
     field.focus();
   }}));
 };
+function quickStartGuide() {
+  const suppress=e('input',{type:'checkbox'});
+  suppress.checked=state.appearance.tutorial==='hidden';
+  const feedback=e('p',{class:'form-copy',role:'status'});
+  suppress.addEventListener('change',async()=>{
+    const checked=suppress.checked;
+    suppress.disabled=true;
+    feedback.textContent='';
+    try { await saveAppearance({tutorial:checked?'hidden':'intro'}); }
+    catch(error){suppress.checked=!checked;feedback.textContent=error.message;}
+    finally{suppress.disabled=false;}
+  });
+  const introduction=e('div',{class:'towa-intro-heading'},
+    avatar({name:'レッサーパンダ',avatar:'red-panda'},'large',true),
+    e('div',{},e('b',{},'TowaNoteへようこそ！'),e('p',{},'レッサーパンダが使い方をご案内します。')));
+  const highlights=e('div',{class:'towa-intro-options'},
+    e('p',{},e('b',{},'チャット通知はメールでも受け取れます。'),
+      '「プロフィールと通知」で指定のアドレスを認証してから、「メールで受け取る」を選べます。'),
+    e('p',{},'グループには招待URLから参加できます。DMは当事者だけに表示されます。'),
+    e('p',{},'投稿を長押しすると、引用付きの返信やリアクションを使えます。'));
+  openDialog('はじめてのTowaNote',introduction,highlights,
+    e('label',{class:'switch-row'},suppress,e('span',{},'次回から表示しない')),feedback,
+    e('div',{class:'form-actions'},button('通知の設定を開く',call(()=>accountDialog(true)),{class:'button'}),
+      button('チャットを始める',closeDialog,{class:'button primary'})));
+}
 function showHelp() {
   openDialog('TowaNoteの使い方',settingsBack(),
+  button('初回チュートリアルを見る',quickStartGuide,{class:'button wide',icon:'help'}),
   e('div',{class:'help-list'},
     e('h3',{},'グループチャット'),e('p',{},'招待URLやQRコードから参加できます。作成者は、誰でも参加できる形式とパスワード制を選べます。'),
     e('h3',{},'ダイレクトメッセージ'),e('p',{},'当事者だけに表示される1対1の会話です。「＋」で相手を選びます。'),
     e('h3',{},'運営への問い合わせ'),e('p',{},'選んだ運営アカウントの担当者が対応します。一般ユーザー同士のダイレクトメッセージとは分けて表示されます。'),
+    e('h3',{},'新着通知'),e('p',{},'設定の「プロフィールと通知」で、端末か認証済みメールアドレスを選べます。会話ごとに通知をミュートできます。'),
     e('h3',{},'メッセージの操作'),e('p',{},'スマートフォンではメッセージを長押しすると、返信・リアクション・アナウンスなどのメニューが開きます。'),
     e('h3',{},'キーボード'),e('p',{},'Cmd / Ctrl + K で検索。Enter で送信、Shift + Enter で改行します。')));
 }
@@ -2368,6 +2486,9 @@ async function start() {
     state.session = session;
     state.me = session.me;
     if (!state.me) { loginView(session,oauthProblem()); return; }
+    state.appearance=session.appearance || {};
+    applyTheme(findChatTheme(state.appearance.theme) || findChatTheme(readThemePreference(themeKey+':'+state.me.id)) ||
+      findChatTheme(readThemePreference(themeKey)) || chatThemes[0]);
     const profile=await api('/api/profile').catch(()=>state.me);
     Object.assign(state.me,profile);
     if (profile.needsProfile) await nicknameOnboarding();
@@ -2381,6 +2502,16 @@ async function start() {
     await updateInbox();
     await selectRoom(initialConversation());
     await pendingInvitation();
+    if (state.appearance.tutorial==='intro' && !sessionStorage.getItem(tutorialKey(state.me.id))) {
+      const offer=()=>{
+        if (state.appearance.tutorial==='intro' && !$('dialog').open) {
+          sessionStorage.setItem(tutorialKey(state.me.id),'1');
+          quickStartGuide();
+        }
+      };
+      if ($('dialog').open) $('dialog').addEventListener('close',offer,{once:true});
+      else offer();
+    }
     if (session.poll) connectPolling(); else connect();
     void restorePushSubscription().catch(()=>{});
   } catch (error) {

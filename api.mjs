@@ -5,6 +5,7 @@ import { isCustomAvatar } from './public/avatars.js';
 import { normalizeAvatar } from './avatar-image.mjs';
 import { createOperations } from './operations.mjs';
 import { createRoomAccess } from './room-access.mjs';
+import { createRoomLifecycle } from './room-lifecycle.mjs';
 import { createSmsAuth } from './sms-auth.mjs';
 import { createEmailAuth } from './email-auth.mjs';
 import { createEmailCodeAuth } from './email-code-auth.mjs';
@@ -17,6 +18,7 @@ import { createDeviceSessions } from './device-sessions.mjs';
 import { createStickerPreferences } from './sticker-preferences.mjs';
 import { createBusinessProfiles } from './business-profiles.mjs';
 import { createSupportContact } from './support-contact.mjs';
+import { createConversationAppearance } from './conversation-appearance.mjs';
 import { findSticker, isReaction } from './public/stickers.js';
 
 const hour = 3_600_000;
@@ -102,6 +104,7 @@ export function createApi({
   const stickerPreferences=createStickerPreferences(store);
   const businessProfiles=createBusinessProfiles(store);
   const supportContact=createSupportContact({store,recipient:siteOwnerEmail,sendMail,demo});
+  const appearance=createConversationAppearance(store);
   const requestedHooks = [businessSettings.extension,...(business?.extension ? [business.extension] : []),
     ...(extension ? [extension] : []), ...extensions].filter(Boolean);
   store.prepareIdentity();
@@ -113,12 +116,14 @@ export function createApi({
   }
   const siteOwner = createSiteOwner({store,baseUrl,demo,poll,siteOwnerEmail,
     googleAvailable:providers.enabled.includes('google')});
+  const roomLifecycle=createRoomLifecycle(store);
   const roomAccess = createRoomAccess({store,baseUrl,roomPasswordKey,publicDemo:demo && poll,
-    isRoomPaused:siteOwner.isGroupPaused});
+    isRoomPaused:siteOwner.isGroupPaused,isRoomClosed:roomLifecycle.isClosed});
   const hooks = [roomAccess.extension,...requestedHooks,linkCards.extension,privateQuotes.extension];
   const operations = createOperations({store,baseUrl,demo,poll,bootstrapCode:operatorBootstrapCode,
     roomAccess,business,businessSettings,conversationAttachments,operatorArticles,siteOwnerInvites:siteOwner.businessInvites,
-    isBusinessPaused:siteOwner.isBusinessPaused,stickerPreferences,businessProfiles});
+    isBusinessPaused:siteOwner.isBusinessPaused,stickerPreferences,businessProfiles,appearance,roomLifecycle});
+  business?.setRoomClosedGuard?.(roomLifecycle.isClosed);
   business?.setPauseGuard?.(siteOwner.isBusinessPaused);
   business?.setPublisher?.(publishMessages);
   const sms = createSmsAuth({store,settings:smsSettings,baseUrl,demo,poll});
@@ -200,6 +205,7 @@ export function createApi({
     const sent = store.transaction(() => {
       const previous = request && store.get('SELECT mid FROM sends WHERE room=? AND uid=? AND request=?',room,uid,request);
       if (previous) return {id:previous.mid,created:false};
+      requireThat(!roomLifecycle.isClosed(room),409,'このグループは解散済みです。');
       assertBusinessContent(store,room,value,requireThat);
       if (reply) requireThat(store.get('SELECT 1 FROM messages WHERE room=? AND id=? AND deleted IS NULL',room,reply),
         400,'返信元のメッセージが表示できません。');
@@ -395,7 +401,7 @@ export function createApi({
       return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,
         smsAvailable:sms.available,emailAvailable:emailCode.available || email.available,
         emailCodeAvailable:emailCode.available,emailPasswordAvailable:email.available,
-        recovery:siteOwner.publicRecovery(),...sessionFeatures()});
+        recovery:siteOwner.publicRecovery(),...(user?{appearance:appearance.global(user.id)}:{}),...sessionFeatures()});
     }
     if (path==='/api/devices' || path.startsWith('/api/devices/')) {
       requireThat(user,401,'サインインしてください。');
@@ -519,10 +525,11 @@ export function createApi({
         store.run(`UPDATE users SET name=?,avatar=?,share_reads=?,share_reads_since=?,
           share_group_read_names_since=?,profile_authored=1 WHERE id=?`,
           name,avatar,+shareReads,shareReadsSince,shareGroupReadNamesSince,uid);
+        if (!active.profile_authored) appearance.initializeTutorial(uid);
       });
       for (const row of store.all('SELECT room FROM members WHERE uid=?',uid)) notify(row.room,uid);
       const current = userFor(hash(token));
-      return json(res,200,publicProfile(current));
+      return json(res,200,{...publicProfile(current),appearance:appearance.global(uid)});
     }
     requireThat(user.profile_authored,403,'ニックネームとアイコンを設定してください。');
     if (path.startsWith('/api/avatars/') && method === 'GET') {
@@ -534,8 +541,21 @@ export function createApi({
     }
     if (method !== 'GET') throttle('write:'+uid,180);
     const stillAuthorized = () => !!userFor(hash(token));
+    function assertRoomChange(room) {
+      if (room && store.get('SELECT 1 FROM members WHERE room=? AND uid=?',room,uid)) {
+        requireThat(!roomLifecycle.isClosed(room),409,'このグループは解散済みです。');
+      }
+    }
+    const roomChange=path.match(/^\/api\/rooms\/([\w-]{1,64})\/(.+)$/);
+    const writingToRoom=roomChange && !['GET','HEAD'].includes(method) &&
+      !['close','seen','preferences','note','appearance','join'].includes(roomChange[2]) ? roomChange[1] : null;
+    const attachmentChange=path.match(/^\/api\/attachments\/([0-9a-f-]{36})\/preview$/);
+    const writeRoom=writingToRoom || (attachmentChange && method==='PUT' && conversationAttachments?.attachmentsEnabled ?
+      store.get('SELECT room FROM community_attachments WHERE id=?',attachmentChange[1])?.room : null);
+    assertRoomChange(writeRoom);
+    const canContinueUpload=()=>stillAuthorized() && (!writeRoom || !roomLifecycle.isClosed(writeRoom));
     for (const item of hooks) {
-      if (await item.raw?.({path,url,method,req,res,user,store,json,requireThat,notify,stillAuthorized})) return;
+      if (await item.raw?.({path,url,method,req,res,user,store,json,requireThat,notify,stillAuthorized:canContinueUpload})) return;
     }
     const roomJoin = method === 'POST' && /^\/api\/rooms\/[\w-]+\/join$/.test(path);
     const bodylessPost = /^(?:\/api\/rooms\/[\w-]+\/leave|\/api\/messages\/\d+\/delete)$/.test(path);
@@ -543,6 +563,38 @@ export function createApi({
     const data = method === 'PATCH' || (method === 'POST' && !bodylessPost && (!roomJoin || hasJson)) ?
       await input(req) : null;
     requireThat(stillAuthorized(),401,'サインインしてください。');
+    assertRoomChange(writeRoom);
+    if (path==='/api/appearance') {
+      if (method==='GET') return json(res,200,appearance.global(uid));
+      requireThat(method==='PATCH',405,'この操作には対応していません。');
+      return json(res,200,appearance.setGlobal(uid,data,requireThat));
+    }
+    const closeGroup=path.match(/^\/api\/rooms\/([\w-]{1,64})\/close$/);
+    if (closeGroup && method==='POST') {
+      const room=closeGroup[1];
+      const target=store.get("SELECT title FROM rooms WHERE id=? AND kind='room' AND owner=?",room,uid);
+      requireThat(target,404,'グループを解散できません。');
+      requireThat(data?.confirmation===target.title,400,'確認のためグループ名を入力してください。');
+      const archived=roomLifecycle.close(room,uid,requireThat);
+      business?.cancelClosedGroupSchedules?.(room);
+      notify(room,uid);
+      return json(res,200,{closed:true,closedAt:archived.closedAt});
+    }
+    const roomAppearance=path.match(/^\/api\/rooms\/([\w-]{1,64})\/appearance(?:\/(shared))?$/);
+    if (roomAppearance) {
+      const [,room,shared]=roomAppearance;
+      const membership=store.get('SELECT r.kind,r.owner FROM rooms r JOIN members m ON m.room=r.id WHERE r.id=? AND m.uid=?',room,uid);
+      requireThat(membership,404,'この会話は表示できません。');
+      if (method==='GET' && !shared) return json(res,200,appearance.getRoom(uid,room));
+      requireThat(method==='PATCH',405,'この操作には対応していません。');
+      if (shared) {
+        requireThat(membership.kind==='room' && membership.owner===uid,403,'グループ運営者のみ変更できます。');
+        assertRoomChange(room);
+        appearance.setShared(room,data,requireThat);
+        notify(room,uid);
+      } else appearance.setPersonal(uid,room,data,requireThat);
+      return json(res,200,appearance.getRoom(uid,room));
+    }
     if (path==='/api/sticker-preferences') {
       const actor='member:'+uid;
       if (method==='GET') return json(res,200,stickerPreferences.state(actor));
@@ -567,6 +619,7 @@ export function createApi({
       return json(res,200,privateQuotes.reference(consultation[1],idNumber(data?.message),uid,requireThat));
     }
     for (const item of hooks) {
+      assertRoomChange(writeRoom);
       if (await item.route?.({path,url,method,req,res,user,tokenHash,data,store,json,requireThat,notify,throttle})) return;
     }
     if (method === 'GET') {
@@ -581,9 +634,11 @@ export function createApi({
       }
       if (path === '/api/inbox') {
         const rows = store.sidebar(uid);
+        appearance.decorateInbox(uid,rows);
         business?.decorateInbox?.(uid,rows);
         const profiles=new Map();
         for (const room of rows) {
+          if (room.kind==='room') room.closed=roomLifecycle.isClosed(room.id);
           const account=room.businessAccount;
           if (!account || siteOwner.isBusinessPaused(account)) continue;
           if (!profiles.has(account)) profiles.set(account,businessProfiles.get(account));
@@ -598,7 +653,9 @@ export function createApi({
           EXISTS(SELECT 1 FROM members WHERE room=r.id AND uid=?) AS joined,
           (SELECT count(*) FROM members WHERE room=r.id) AS members
           FROM rooms r LEFT JOIN room_access a ON a.room=r.id
-          WHERE kind='room' AND instr(lower(r.title||' '||r.description),lower(?))>0
+          WHERE r.kind='room' AND coalesce(a.visibility,'public')='public'
+            AND NOT EXISTS (SELECT 1 FROM room_lifecycle x WHERE x.room=r.id)
+            AND instr(lower(r.title||' '||r.description),lower(?))>0
           ORDER BY members DESC, r.title LIMIT 80`,uid,q);
         const people = store.all(`SELECT id,name,avatar FROM users WHERE id<>? AND ${audience}
           AND profile_authored=1 AND instr(lower(name),lower(?))>0 ORDER BY name LIMIT 80`,uid,q);
@@ -680,7 +737,7 @@ export function createApi({
 
     if (path === '/api/rooms' && method === 'POST') {
       throttle('room:'+uid,12);
-      const access = roomAccess.settings(data,requireThat);
+      const access = roomAccess.settings({...data,visibility:data.visibility ?? 'invite'},requireThat);
       const room = store.createRoom(uid,text(data.title,40),text(data.description ?? '',240,true),
         id=>roomAccess.provision(id,access));
       notify(null,uid);
@@ -764,6 +821,7 @@ export function createApi({
       const [,raw,action] = message;
       const mid = idNumber(raw);
       const row = visibleMessage(mid,uid);
+      assertRoomChange(row.room);
       if (action === 'edit' && method === 'PATCH') {
         requireThat(row.uid === uid,403,'自分のメッセージだけ編集できます。');
         requireThat(!store.get('SELECT 1 FROM message_stickers WHERE mid=?',mid),409,

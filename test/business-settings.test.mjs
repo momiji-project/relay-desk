@@ -82,7 +82,7 @@ test('配信専用モードは対象Businessの手動送信と編集だけを止
   assert.equal((await aki('/api/rooms/'+official+'/messages','POST',{body:'切替前',request:crypto.randomUUID()})).status,201);
   const original=(await aki('/api/rooms/'+official+'/messages')).result.rows.at(-1);
 
-  const group=(await operator(root+'/groups','POST',{title:'配信専用の確認',description:''})).result.room;
+  const group=(await operator(root+'/groups','POST',{title:'配信専用の確認',description:'',visibility:'public'})).result.room;
   assert.equal((await aki('/api/rooms/'+group+'/join','POST')).status,200);
   const changed=await operator(root+'/settings','PATCH',{
     mode:'broadcast',greetingEnabled:false,greeting:''

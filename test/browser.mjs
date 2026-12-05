@@ -292,7 +292,8 @@ try {
     }
   });
   try {
-    const page = await browser.newPage({serviceWorkers:'block'});
+    const onboardingContext=await browser.newContext({serviceWorkers:'block'});
+    const page=await onboardingContext.newPage();
     await page.goto(member.url);
     await page.getByRole('button',{name:'LINEでログイン'}).click();
     const nickname = page.getByLabel('ニックネーム',{exact:true});
@@ -312,8 +313,39 @@ try {
     const {me} = await (await page.request.get(member.url+'/api/session')).json();
     assert.equal(me.name,displayName);
     assert.equal(me.needsProfile,false);
-    await page.close();
-    console.log('Japanese nickname: IME composition, exact display name and profile persistence passed.');
+    const intro=page.getByRole('dialog',{name:'はじめてのTowaNote'});
+    await intro.getByText('チャット通知はメールでも受け取れます。',{exact:false}).waitFor();
+    await intro.getByRole('button',{name:'閉じる',exact:true}).click();
+    await intro.waitFor({state:'hidden'});
+    const sameAccount=await page.context().newPage();
+    await sameAccount.goto(member.url);
+    const recurring=sameAccount.getByRole('dialog',{name:'はじめてのTowaNote'});
+    await recurring.waitFor();
+    const choice=recurring.getByRole('checkbox',{name:'次回から表示しない'});
+    const saved=sameAccount.waitForResponse(res=>res.url().endsWith('/api/appearance')&&res.request().method()==='PATCH');
+    await choice.check();
+    assert.equal((await saved).status(),200);
+    await recurring.getByRole('button',{name:'閉じる',exact:true}).click();
+    const phone=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block',
+      storageState:await sameAccount.context().storageState()});
+    const fresh=await phone.newPage();
+    await fresh.goto(member.url);
+    await fresh.locator('#desk').waitFor();
+    assert.equal((await (await fresh.request.get(member.url+'/api/session')).json()).appearance.tutorial,'hidden');
+    const guide=fresh.getByRole('dialog',{name:'はじめてのTowaNote'});
+    assert.equal(await guide.count(),0);
+    await fresh.locator('#show-nav').click();
+    await fresh.locator('#workspace-settings').click();
+    await fresh.getByRole('dialog',{name:'設定',exact:true}).getByRole('button',{name:/使い方/}).click();
+    await fresh.getByRole('button',{name:'初回チュートリアルを見る',exact:true}).click();
+    await guide.waitFor();
+    assert.equal(await guide.getByRole('checkbox',{name:'次回から表示しない'}).isChecked(),true);
+    await guide.getByRole('button',{name:'通知の設定を開く'}).click();
+    await fresh.getByText('メールで受け取る',{exact:true}).waitFor();
+    assert.equal(await fresh.evaluate(()=>document.activeElement.id),'contact-email');
+    await phone.close();
+    await onboardingContext.close();
+    console.log('Japanese nickname and first-use guide: IME, close, persisted opt-out on another device and re-opening from settings passed.');
   } finally {
     await member.stop();
   }
@@ -354,20 +386,33 @@ try {
   assert.equal(await saveNotice.isEnabled(),true);
   await profileSettings.getByRole('button',{name:'閉じる',exact:true}).click();
   await footerSettings.click();
-  await settings.getByRole('button',{name:/お問い合わせ/}).waitFor();
+  await settings.locator('#support-contact').waitFor();
   if (out) await newMember.screenshot({path:out+'/member-settings.png'});
   await settings.getByRole('button',{name:/使い方/}).click();
   await newMember.getByRole('dialog',{name:'TowaNoteの使い方'}).getByRole('heading',{name:'ダイレクトメッセージ'}).waitFor();
   await newMember.getByRole('button',{name:/設定に戻る/}).click();
   await settings.getByRole('button',{name:/テーマを変更/}).click();
   const theme = newMember.getByRole('dialog',{name:'テーマを変更'});
-  assert.equal(await theme.getByRole('button',{name:/ブルーグレー/}).getAttribute('aria-pressed'),'true');
+  assert.equal(await theme.getByRole('button',{name:/モスグリーン/}).getAttribute('aria-pressed'),'true');
+  const previousColor=await newMember.locator('.topbar').evaluate(node=>getComputedStyle(node).backgroundColor);
   await theme.getByRole('button',{name:/セージ/}).click();
   assert.equal(await newMember.locator('body').getAttribute('data-theme'),'sage');
   assert.equal(await theme.getByRole('button',{name:/セージ/}).getAttribute('aria-pressed'),'true');
+  await theme.getByText('テーマを保存しました。',{exact:true}).waitFor();
+  assert.notEqual(await newMember.locator('.topbar').evaluate(node=>getComputedStyle(node).backgroundColor),previousColor);
+  assert.equal((await (await newMember.request.get(url+'/api/session')).json()).appearance.theme,'sage');
   await newMember.reload();
   await newMember.getByRole('heading',{name:'会話を選んでください'}).waitFor();
   assert.equal(await newMember.locator('body').getAttribute('data-theme'),'sage');
+  await footerSettings.click();
+  await settings.getByRole('button',{name:/全体の壁紙とメッセージ色/}).click();
+  const wallpaper=newMember.getByRole('dialog',{name:'全体の壁紙とメッセージ色'});
+  await wallpaper.getByLabel('壁紙',{exact:true}).selectOption('moss-garden');
+  await wallpaper.getByLabel('メッセージ色',{exact:true}).selectOption('rose');
+  await wallpaper.getByRole('button',{name:'見た目を保存'}).click();
+  await wallpaper.getByText('見た目を保存しました。').waitFor();
+  assert.equal(await newMember.locator('#conversation').getAttribute('data-chat-color'),'rose');
+  assert.match(await newMember.locator('#timeline').evaluate(node=>getComputedStyle(node).backgroundImage),/moss-garden\.webp/);
   await newMember.close();
   console.log('Member UI: no empty right column, settings navigation, failed Push registration and theme persistence passed.');
 

@@ -86,6 +86,26 @@ try {
   await button(dialog(member),'閉じる').click();
 
   await button(group,'会話を開く').click();
+  await button(manager,'標準の見た目').click();
+  const sharedAppearance=manager.getByRole('dialog',{name:'グループの標準の見た目'});
+  await field(sharedAppearance,'メッセージ色').selectOption('ocean');
+  await field(sharedAppearance,'壁紙').selectOption('evening-cloud');
+  await button(sharedAppearance,'見た目を保存').click();
+  await sharedAppearance.getByText('見た目を保存しました。').waitFor();
+  await button(sharedAppearance,'閉じる').click();
+  await member.waitForFunction(()=>document.getElementById('conversation').dataset.wallpaper==='evening-cloud');
+  assert.match(await member.locator('#timeline').evaluate(node=>getComputedStyle(node).backgroundImage),/evening-cloud\.webp/);
+  await button(member,'会話の詳細').click();
+  await button(member,'この会話だけの見た目').click();
+  const privateAppearance=member.getByRole('dialog',{name:'この会話だけの見た目'});
+  await field(privateAppearance,'メッセージ色').selectOption('rose');
+  await field(privateAppearance,'壁紙').selectOption('moss-garden');
+  await button(privateAppearance,'見た目を保存').click();
+  await privateAppearance.getByText('見た目を保存しました。').waitFor();
+  assert.equal(await member.locator('#conversation').getAttribute('data-chat-color'),'rose');
+  assert.match(await member.locator('#timeline').evaluate(node=>getComputedStyle(node).backgroundImage),/moss-garden\.webp/);
+  await button(privateAppearance,'閉じる').click();
+  await button(member,'サイドパネルを閉じる').click();
   await field(manager,'会話の重要度').selectOption('5');
   await button(manager,'会話設定を保存').click();
   await manager.getByText('会話設定を保存しました。',{exact:true}).waitFor();
@@ -143,6 +163,8 @@ try {
   const mobileInbox=await (await otherDevice.request.get(workUrl+'/api/inbox')).json();
   const publicGroup=mobileInbox.find(item=>item.title===roomName);
   assert(publicGroup);
+  assert.equal(publicGroup.personalAppearance.wallpaper,'moss-garden');
+  assert.equal(publicGroup.sharedAppearance.wallpaper,'evening-cloud');
   assert.equal(Object.hasOwn(publicGroup,'priority'),false);
   assert.equal(Object.hasOwn(publicGroup,'status'),false);
 
@@ -225,7 +247,18 @@ try {
   assert.equal((await (await otherDevice.request.get(workUrl+'/api/session')).json()).me,null);
   assert.equal((await (await member.request.get(workUrl+'/api/session')).json()).me.name,writer);
   await mobile.close();
-  console.log('Business workflow: published profile, group and DM badges, search, link library, quote both directions, priority, internal status, read privacy, word scopes and device isolation passed.');
+  await button(dialog(member),'閉じる').click();
+  await manager.locator('[data-view=groups]').click();
+  await button(group,'会話を開く').click();
+  await button(manager,'解散する').click();
+  await dialog(manager).getByLabel(/確認のため/).fill(roomName);
+  await button(dialog(manager),'グループを解散').click();
+  await dialog(manager).waitFor({state:'hidden'});
+  await member.waitForFunction(()=>document.getElementById('composer').hidden);
+  await member.locator('article .message-text').getByText('前👏後',{exact:true}).waitFor();
+  const token=new URL(invite).searchParams.get('invite');
+  assert.equal((await member.request.get(workUrl+'/api/invites/'+token)).status(),404);
+  console.log('Business workflow: member and Business chat, profile, search, links, quotes, privacy, cross-device appearance and group closure passed.');
 } finally {
   await browser.close();
   await local?.stop();
