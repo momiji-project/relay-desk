@@ -69,8 +69,21 @@ const illustratedStickers = new Set([
   'rabbit:morning','cat:thanks','fox:sorry','dog:cheer'
 ]);
 
+const handLetteredStickers = new Set([
+  'red-panda:morning','panda:thanks','otter:good-work','cat:good-night','fox:checking',
+  'rooster:birthday','dog:okay','penguin:rooting','mouse:note','frog:take-it-easy',
+  'owl:schedule','red-panda:evening','sheep:you-are-welcome','raccoon:one-moment',
+  'bear:done','horse:on-my-way','mouse:tea-break','capybara:hello','koala:surprised',
+  'giraffe:happy','elephant:send-it','lion:relieved','tiger:frustrated','turtle:helpful',
+  'monkey:later','dolphin:see-you','cow:welcome','dragon:hooray','snake:please',
+  'boar:heading-out','zebra:love','rabbit:welcome-back','rooster:home','cat:applause',
+  'capybara:shy'
+]);
+
 export function stickerImagePath(characterId,sceneId) {
-  const version=illustratedStickers.has(characterId+':'+sceneId)?4:3;
+  const id=characterId+':'+sceneId;
+  if (handLetteredStickers.has(id)) return '/icons/stickers-v5/'+characterId+'/'+sceneId+'.webp';
+  const version=illustratedStickers.has(id)?4:3;
   return '/icons/stickers-v'+version+'/'+characterId+'/'+sceneId+'.webp';
 }
 

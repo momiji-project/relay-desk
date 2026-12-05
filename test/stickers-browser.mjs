@@ -30,22 +30,23 @@ async function pickSticker(page,id,query,version) {
   await choice.waitFor();
   assert.equal(await choice.textContent(),'');
   await assertRenderedSticker(choice.locator('.towa-sticker'),id,version,60);
-  if (screenshots && id==='rabbit:morning') {
-    await dialog.screenshot({path:screenshots+'/sticker-picker.png'});
-  }
   await choice.click();
   const preview=dialog.locator('.towa-sticker-preview');
   assert.equal(await preview.textContent(),'');
   await assertRenderedSticker(preview.locator('.towa-sticker'),id,version,90);
+  if (screenshots && id==='red-panda:morning') {
+    await dialog.screenshot({path:screenshots+'/sticker-picker.png'});
+  }
   await button(dialog,'スタンプを送信').click();
   await dialog.waitFor({state:'hidden'});
 }
 
 async function assertRenderedSticker(sticker,id,version,minimum=100) {
-  await sticker.scrollIntoViewIfNeeded();
+  await sticker.waitFor({state:'visible'});
   const geometry=await sticker.evaluate(async node=>{
-    await node.decode();
+    node.scrollIntoView({block:'nearest'});
     const bounds=node.getBoundingClientRect();
+    await node.decode();
     return {
       width:bounds.width,height:bounds.height,
       image:node.currentSrc,artWidth:node.naturalWidth,artHeight:node.naturalHeight,
@@ -102,6 +103,7 @@ try {
 
   await pickSticker(author,'mouse:morning','おはよう',3);
   await pickSticker(author,'rabbit:morning','おはよう',4);
+  await pickSticker(author,'red-panda:morning','おはよう',5);
   const sent=author.locator('#messages').getByRole('article').filter({has:author.getByRole('img',{name:'ウサギのスタンプ「おはようございます」'})}).last();
   await sent.waitFor();
   assert.equal(await sent.locator('.towa-sticker-caption').count(),0);
@@ -114,6 +116,22 @@ try {
   const received=reader.locator('#messages').getByRole('article').filter({has:reader.getByRole('img',{name:'ウサギのスタンプ「おはようございます」'})}).last();
   await received.waitFor();
   await assertRenderedSticker(received.locator('.towa-sticker'),'rabbit:morning',4);
+  const newMorning=reader.locator('#messages .towa-sticker-bubble').filter({
+    has:reader.getByRole('img',{name:'レッサーパンダのスタンプ「おはようございます」'})
+  }).last();
+  assert.equal(await newMorning.textContent(),'');
+  await assertRenderedSticker(newMorning.locator('.towa-sticker'),'red-panda:morning',5);
+  const artPath='/icons/stickers-v5/red-panda/morning.webp';
+  await reader.waitForFunction(()=>Boolean(navigator.serviceWorker?.controller));
+  await reader.evaluate(path=>fetch(path).then(response=>response.arrayBuffer()),artPath);
+  await reader.waitForFunction(async path=>Boolean(await caches.match(path)),artPath);
+  await readerContext.setOffline(true);
+  try {
+    const contentType=await reader.evaluate(async path=>(await fetch(path)).headers.get('content-type'),artPath);
+    assert.match(contentType,/^image\/webp/);
+  } finally {
+    await readerContext.setOffline(false);
+  }
   assert.equal(await reader.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 
   await received.dispatchEvent('pointerdown',{pointerType:'touch'});
@@ -156,8 +174,13 @@ try {
   await pickSticker(manager,'dog:cheer','応援しています',4);
   await manager.locator('.message-list').getByRole('img',{name:'イヌのスタンプ「応援しています！」'}).last().waitFor();
   await assertRenderedSticker(manager.locator('.message-list .towa-sticker').last(),'dog:cheer',4);
+  await pickSticker(manager,'owl:schedule','予定を確認',5);
+  await assertRenderedSticker(manager.locator('.message-list .towa-sticker').last(),'owl:schedule',5);
   await author.reload();
   await author.locator('#messages').getByRole('img',{name:'イヌのスタンプ「応援しています！」'}).last().waitFor();
+  await assertRenderedSticker(
+    author.locator('#messages').getByRole('img',{name:'フクロウのスタンプ「予定を確認します」'}).last(),
+    'owl:schedule',5);
   console.log('Official direct stickers: member-to-Business and Business-to-member send, history and generated artwork passed.');
 
   assert.deepEqual(errors,[]);

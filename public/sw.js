@@ -23,7 +23,7 @@ const safeAssets = new Set([
   '/icons/animal-avatars.webp',
   '/icons/towa-reactions.webp'
 ]);
-const stickerImage = /^\/icons\/stickers-v[34]\/[a-z-]{1,16}\/[a-z-]{1,24}\.webp$/;
+const stickerImage = /^\/icons\/stickers-v[345]\/[a-z-]{1,16}\/[a-z-]{1,24}\.webp$/;
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {

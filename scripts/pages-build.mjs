@@ -34,4 +34,6 @@ await writeFile(new URL('_headers',output),`/*
   Cache-Control: public, max-age=31536000, immutable
 /icons/stickers-v4/*
   Cache-Control: public, max-age=31536000, immutable
+/icons/stickers-v5/*
+  Cache-Control: public, max-age=31536000, immutable
 `);
