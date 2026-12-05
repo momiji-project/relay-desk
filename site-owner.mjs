@@ -17,6 +17,12 @@ function prepare(store) {
   store.run('CREATE INDEX IF NOT EXISTS site_owner_oauth_expiry ON site_owner_oauth(expires)');
   store.run(`CREATE TABLE IF NOT EXISTS site_owner_identity (
     singleton INTEGER PRIMARY KEY CHECK (singleton=1), subject TEXT NOT NULL UNIQUE, created INTEGER NOT NULL)`);
+  store.run(`CREATE TABLE IF NOT EXISTS site_owner_recovery (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    official_line_url TEXT NOT NULL, status_url TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision>=0), updated INTEGER NOT NULL)`);
+  store.run(`INSERT OR IGNORE INTO site_owner_recovery
+    (singleton,official_line_url,status_url,revision,updated) VALUES (1,'','',0,0)`);
   store.run(`CREATE TABLE IF NOT EXISTS site_owner_paused_users (
     uid TEXT PRIMARY KEY REFERENCES users(id), reason TEXT NOT NULL, updated INTEGER NOT NULL)`);
   store.run(`CREATE TABLE IF NOT EXISTS site_owner_paused_groups (
@@ -62,6 +68,48 @@ function page(rows) {
   return {items:rows.slice(0,50),more:rows.length > 50};
 }
 
+function parsedPublicUrl(value,requireThat,label,{allowRootSlash=false}={}) {
+  requireThat(typeof value === 'string',400,label+'を確認してください。');
+  if (value === '') return null;
+  requireThat(value.length <= 2048 && value === value.trim() &&
+    !/[\\\s\u0000-\u001f\u007f]/.test(value),400,label+'を確認してください。');
+  let url;
+  try { url = new URL(value); }
+  catch { requireThat(false,400,label+'を確認してください。'); }
+  const rootSlashOnly = allowRootSlash && url.pathname === '/' && url.href === value+'/';
+  requireThat(url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+    !url.search && !url.hash && !value.includes('?') && !value.includes('#') &&
+    (url.href === value || rootSlashOnly),400,label+'を確認してください。');
+  return url;
+}
+
+function officialLineUrl(value,requireThat) {
+  const url = parsedPublicUrl(value,requireThat,'公式LINE URL');
+  if (!url) return '';
+  const shortLink = url.hostname === 'lin.ee' && /^\/[A-Za-z0-9_-]{1,128}$/.test(url.pathname);
+  const friendLink = url.hostname === 'line.me' &&
+    /^\/R\/ti\/p\/%40[A-Za-z0-9._-]{1,64}$/.test(url.pathname);
+  requireThat(shortLink || friendLink,400,'公式LINEの友だち追加URLを確認してください。');
+  return url.href;
+}
+
+function externalStatusUrl(value,base,requireThat) {
+  const url = parsedPublicUrl(value,requireThat,'外部ステータスURL',{allowRootSlash:true});
+  if (!url) return '';
+  const host = url.hostname.toLowerCase();
+  const labels = host.split('.');
+  const publicHost = labels.length >= 2 && labels.every(label=>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+  const localHost = host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+    host.endsWith('.internal') || host.endsWith('.lan') || host.endsWith('.home');
+  const ipLiteral = host.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
+  const cleanPath = url.pathname.length <= 512 &&
+    /^\/(?:[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/?)?$/.test(url.pathname);
+  requireThat(publicHost && !localHost && !ipLiteral && host !== base.hostname.toLowerCase() && cleanPath,
+    400,'外部ステータスURLを確認してください。');
+  return url.href;
+}
+
 export function createSiteOwner({
   store,baseUrl,demo=false,poll=false,siteOwnerEmail='',googleAvailable=false
 }={}) {
@@ -71,6 +119,7 @@ export function createSiteOwner({
   const allowedEmail = typeof siteOwnerEmail === 'string' && gmailPattern.test(siteOwnerEmail.trim()) ?
     siteOwnerEmail.trim().toLowerCase() : '';
   const canUseGoogle = !demo && !!allowedEmail && !!googleAvailable;
+  const base = new URL(baseUrl);
 
   function cookieValue(req) {
     return (req.headers.cookie || '').split(';').map(value=>value.trim())
@@ -137,6 +186,42 @@ export function createSiteOwner({
   function audit(kind,target,code,reason,at=Date.now()) {
     store.run('INSERT INTO site_owner_audit(kind,target,code,reason,at) VALUES (?,?,?,?,?)',
       kind,String(target),code,reason,at);
+  }
+
+  function recoveryState() {
+    const row = store.get(`SELECT official_line_url AS officialLineUrl,status_url AS statusUrl,revision
+      FROM site_owner_recovery WHERE singleton=1`);
+    return {officialLineUrl:row.officialLineUrl,statusUrl:row.statusUrl,revision:row.revision};
+  }
+
+  function publicRecovery() {
+    const {officialLineUrl,statusUrl} = recoveryState();
+    return {officialLineUrl,statusUrl};
+  }
+
+  function updateRecovery(data,requireThat) {
+    requireThat(data && typeof data === 'object' && Number.isSafeInteger(data.revision) && data.revision >= 0,
+      400,'設定のリビジョンを確認してください。');
+    requireThat(Object.hasOwn(data,'officialLineUrl') && Object.hasOwn(data,'statusUrl'),
+      400,'継続連絡先を確認してください。');
+    const next = {
+      officialLineUrl:officialLineUrl(data.officialLineUrl,requireThat),
+      statusUrl:externalStatusUrl(data.statusUrl,base,requireThat)
+    };
+    return store.transaction(()=>{
+      const current = recoveryState();
+      requireThat(current.revision === data.revision,409,'設定が更新されています。読み直してください。');
+      if (current.officialLineUrl === next.officialLineUrl && current.statusUrl === next.statusUrl) return current;
+      const now = Date.now();
+      const updated = store.get(`UPDATE site_owner_recovery
+        SET official_line_url=?,status_url=?,revision=revision+1,updated=?
+        WHERE singleton=1 AND revision=?
+        RETURNING official_line_url AS officialLineUrl,status_url AS statusUrl,revision`,
+        next.officialLineUrl,next.statusUrl,now,data.revision);
+      requireThat(updated,409,'設定が更新されています。読み直してください。');
+      audit('owner','site','recovery-updated','継続連絡先設定を更新',now);
+      return updated;
+    });
   }
 
   function inspectBusinessInvite(value) {
@@ -252,6 +337,17 @@ export function createSiteOwner({
       return true;
     }
     requireThat(current(req),401,'サイトオーナーとしてログインしてください。');
+    if (path === '/api/owner/recovery' && method === 'GET') {
+      json(res,200,recoveryState());
+      return true;
+    }
+    if (path === '/api/owner/recovery' && method === 'PUT') {
+      throttle('site-owner-recovery:'+req.socket.remoteAddress,60);
+      const data = await input(req);
+      requireThat(current(req),401,'サイトオーナーとして再度ログインしてください。');
+      json(res,200,updateRecovery(data,requireThat));
+      return true;
+    }
     if (path === '/api/owner/business-invites' && method === 'GET') {
       requireThat(!demo,404,'この操作は利用できません。');
       const {offset}=search(url,requireThat);
@@ -377,7 +473,7 @@ export function createSiteOwner({
 
   return {
     route,memberRoute,sweep,beginIntent,classifyIntent,completeGoogle,
-    isUserPaused,isGroupPaused,isBusinessPaused,googleAvailable:canUseGoogle,
+    isUserPaused,isGroupPaused,isBusinessPaused,publicRecovery,googleAvailable:canUseGoogle,
     businessInvites:{inspect:inspectBusinessInvite,claim:claimBusinessInvite}
   };
 }

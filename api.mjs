@@ -375,7 +375,8 @@ export function createApi({
       const me = user ? {id:user.id,provider:user.provider,...publicProfile(user)} : null;
       return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,
         smsAvailable:sms.available,emailAvailable:emailCode.available || email.available,
-        emailCodeAvailable:emailCode.available,emailPasswordAvailable:email.available,...sessionFeatures()});
+        emailCodeAvailable:emailCode.available,emailPasswordAvailable:email.available,
+        recovery:siteOwner.publicRecovery(),...sessionFeatures()});
     }
     if (path==='/api/devices' || path.startsWith('/api/devices/')) {
       requireThat(user,401,'サインインしてください。');
@@ -582,7 +583,7 @@ export function createApi({
           ORDER BY m.id DESC LIMIT 60`,uid,room,room,q);
         return json(res,200,rows);
       }
-      if (path === '/api/contact') return json(res,200,contactFor(uid));
+      if (path === '/api/contact') return json(res,200,{...contactFor(uid),recovery:siteOwner.publicRecovery()});
     }
 
     if (path === '/api/contact' && method === 'PATCH') {

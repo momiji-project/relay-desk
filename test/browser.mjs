@@ -19,6 +19,7 @@ try {
   await signIn.goto(url);
   await signIn.getByRole('heading',{name:'TowaNoteにログイン'}).waitFor();
   assert.equal(await signIn.locator('.login-demo').count(),0);
+  assert.equal(await signIn.getByRole('navigation',{name:'サービスが使えないとき',exact:true}).count(),0);
   assert.equal(await signIn.getByText('グループの会話も、',{exact:false}).count(),0);
   assert.deepEqual(await signIn.locator('[data-auth-provider]').evaluateAll(buttons=>buttons.map(button=>button.dataset.authProvider)),['google','line']);
   assert.equal(await signIn.locator('#email-login').isVisible(),false);
@@ -32,6 +33,52 @@ try {
   assert(await signIn.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await signIn.close();
   console.log('Production sign-in: provider placement, email link, focus and error feedback passed.');
+
+  const recoveryOwner=await browser.newContext();
+  const recoveryMember=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  try {
+    const headers={Origin:url};
+    const ownerLogin=await recoveryOwner.request.post(url+'/api/owner/demo',{headers,data:{}});
+    assert.equal(ownerLogin.status(),200);
+    const officialLineUrl='https://line.me/R/ti/p/%40dummy-recovery';
+    const statusUrl='https://status.example.com/service';
+    const attempts=[];
+    recoveryMember.on('request',request=>{
+      if ([officialLineUrl,statusUrl].includes(request.url())) attempts.push(request.url());
+    });
+    const writeRecovery=async data=>{
+      const response=await recoveryOwner.request.put(url+'/api/owner/recovery',{headers,data});
+      assert.equal(response.status(),200);
+      return response.json();
+    };
+    const saved=await writeRecovery({officialLineUrl,statusUrl,revision:0});
+    const visitor=await recoveryMember.newPage();
+    await visitor.goto(url);
+    const recovery=visitor.getByRole('navigation',{name:'サービスが使えないとき',exact:true});
+    const line=recovery.getByRole('link',{name:'緊急連絡用LINEを開く',exact:true});
+    const status=recovery.getByRole('link',{name:'障害情報を見る',exact:true});
+    await line.waitFor();
+    assert.equal(await line.getAttribute('href'),officialLineUrl);
+    assert.equal(await line.getAttribute('target'),'_blank');
+    assert.equal(await line.getAttribute('rel'),'noopener noreferrer');
+    assert.equal(await status.getAttribute('href'),statusUrl);
+    await visitor.getByRole('button',{name:'秋山 玲奈で体験',exact:true}).click();
+    await visitor.locator('#account').click();
+    const profile=visitor.getByRole('dialog',{name:'プロフィールと設定',exact:true});
+    await profile.getByRole('link',{name:'緊急連絡用LINEを開く',exact:true}).waitFor();
+    assert.equal(await profile.getByText('未認証',{exact:true}).isVisible(),true);
+    const changed=await writeRecovery({officialLineUrl:'',statusUrl,revision:saved.revision});
+    await profile.getByRole('button',{name:'閉じる',exact:true}).click();
+    await visitor.locator('#account').click();
+    await profile.getByRole('link',{name:'障害情報を見る',exact:true}).waitFor();
+    assert.equal(await profile.getByRole('link',{name:'緊急連絡用LINEを開く',exact:true}).count(),0);
+    await writeRecovery({officialLineUrl:'',statusUrl:'',revision:changed.revision});
+    assert.deepEqual(attempts,[]);
+    console.log('Recovery links: publish to sign-in and user settings, independent of email, clear, and no automatic external requests passed.');
+  } finally {
+    await recoveryMember.close();
+    await recoveryOwner.close();
+  }
 
   async function signedOutInstall({userAgent,platform,touchPoints,installed,invite}) {
     const context=await browser.newContext({userAgent,viewport:{width:390,height:844},hasTouch:true,serviceWorkers:'block'});

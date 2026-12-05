@@ -7,12 +7,14 @@ const views = {
   users:['利用者','ニックネームと利用状態を確認し、必要に応じて一時停止できます。'],
   groups:['グループ','公開・招待制のグループと、参加を受け付けているかを確認できます。'],
   businesses:['Businessアカウント','各アカウントの利用状況と公式配信の設定を確認できます。'],
+  recovery:['継続連絡','サービスを利用できない場合に案内する公開連絡先を設定します。'],
   reports:['通報','利用者が報告したメッセージを確認し、対応状況を記録できます。'],
   audit:['操作履歴','サイト管理画面で行った操作の日時と理由を確認できます。']
 };
 const labels = {users:'利用者',groups:'グループ',businesses:'Businessアカウント',messages:'メッセージ',reports:'未対応の通報',notifications:'通知'};
 const auditKinds = {user:'利用者',group:'グループ',business:'Businessアカウント',report:'通報',owner:'サイト運営者'};
-const operations = {paused:'停止',resumed:'再開',resolved:'対応済み',reopened:'再開',login:'ログイン',logout:'ログアウト'};
+const operations = {paused:'停止',resumed:'再開',resolved:'対応済み',reopened:'再開',login:'ログイン',logout:'ログアウト',
+  'recovery-updated':'継続連絡を更新'};
 const providers = {google:'Google',line:'LINE',sms:'電話','email-code':'メール（確認コード）',
   'firebase-email':'メール','pilot-email':'テスト用メール',demo:'テスト利用者'};
 const categories = {spam:'迷惑行為',abuse:'嫌がらせ',fraud:'不審な案内',privacy:'個人情報',other:'その他'};
@@ -29,6 +31,7 @@ let pendingAction;
 let mutationBusy = false;
 let inviteBusy = false;
 let inviteSequence = 0;
+let recoverySequence = 0;
 let ownerSession = null;
 
 async function api(path, method='GET', body) {
@@ -39,6 +42,7 @@ async function api(path, method='GET', body) {
   if (!response.ok) {
     const error=new Error(result.error || '情報を取得できませんでした。');
     error.status=response.status;
+    error.data=result;
     throw error;
   }
   return result;
@@ -183,6 +187,140 @@ function businessListing(data,invites) {
   return e('div',{class:'owner-business-stack'},tools,inviteHistory(invites),listing('businesses',data));
 }
 
+function recoveryUrlError(value,label) {
+  if(!value)return '';
+  try {
+    const url=new URL(value);
+    if(url.protocol!=='https:')return label+'は https:// から始まる公開URLを入力してください。';
+    return '';
+  } catch {
+    return label+'をURLの形式で入力してください。';
+  }
+}
+
+function recoverySettings(data) {
+  let revision=Number.isFinite(Number(data?.revision))?Number(data.revision):0;
+  let busy=false;
+  let refreshRequired=false;
+  const line=e('input',{id:'owner-recovery-line',name:'officialLineUrl',type:'url',inputmode:'url',
+    autocomplete:'url',maxlength:2048,placeholder:'https://line.me/...'});
+  const status=e('input',{id:'owner-recovery-status',name:'statusUrl',type:'url',inputmode:'url',
+    autocomplete:'url',maxlength:2048,placeholder:'https://status.example.com'});
+  line.value=data?.officialLineUrl || '';
+  status.value=data?.statusUrl || '';
+  const currentLine=e('dd',{},'設定なし');
+  const currentStatus=e('dd',{},'設定なし');
+  const conflict=e('aside',{class:'owner-recovery-conflict',hidden:true,'aria-label':'現在公開されている設定'},
+    e('h3',{},'別の画面で公開された内容'),
+    e('dl',{},e('div',{},e('dt',{},'緊急連絡用LINE'),currentLine),
+      e('div',{},e('dt',{},'障害情報ページ'),currentStatus)));
+  const feedback=e('p',{class:'owner-recovery-feedback',role:'status','aria-live':'polite',hidden:true});
+  const checkCurrent=e('button',{type:'button',class:'owner-secondary',hidden:true},'現在の公開設定を確認');
+  const submit=e('button',{type:'submit',class:'owner-primary'},'公開設定を保存');
+  const form=e('form',{class:'owner-recovery-form',novalidate:true},
+    e('div',{class:'owner-recovery-field'},
+      e('label',{for:'owner-recovery-line'},'緊急連絡用LINEのURL（任意）'),line,
+      e('p',{class:'owner-field-note'},'希望した利用者がリンク先で友だち追加できます。連絡を希望する利用者向けの任意案内です。')),
+    e('div',{class:'owner-recovery-field'},
+      e('label',{for:'owner-recovery-status'},'外部の障害情報ページ（任意）'),status,
+      e('p',{class:'owner-field-note'},'このサイトとは別に公開している、障害や復旧状況の案内ページを指定します。')),
+    conflict,
+    feedback,
+    e('div',{class:'owner-recovery-actions'},checkCurrent,submit));
+  const showCurrent=latest=>{
+    if(!Number.isFinite(Number(latest?.revision)))return false;
+    revision=Number(latest.revision);
+    currentLine.textContent=latest.officialLineUrl || '設定なし';
+    currentStatus.textContent=latest.statusUrl || '設定なし';
+    conflict.hidden=false;
+    return true;
+  };
+  checkCurrent.addEventListener('click',async()=>{
+    if(busy)return;
+    const sequence=++recoverySequence;
+    busy=true;
+    line.disabled=status.disabled=checkCurrent.disabled=true;
+    message(feedback,'現在の公開設定を確認しています。');
+    try {
+      const latest=await api('/api/owner/recovery');
+      if(sequence!==recoverySequence || view!=='recovery' || !form.isConnected)return;
+      if(!showCurrent(latest))throw new Error('現在の公開設定を確認できませんでした。');
+      refreshRequired=false;
+      checkCurrent.hidden=true;
+      message(feedback,'入力内容は保持しています。現在公開されている内容と見比べて保存してください。',true);
+    } catch(error) {
+      if(sequence===recoverySequence && form.isConnected)message(feedback,error.message,true);
+    } finally {
+      if(sequence===recoverySequence && form.isConnected) {
+        busy=false;
+        line.disabled=status.disabled=checkCurrent.disabled=false;
+        submit.disabled=refreshRequired;
+      }
+    }
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(busy)return;
+    const officialLineUrl=line.value.trim();
+    const statusUrl=status.value.trim();
+    const invalid=recoveryUrlError(officialLineUrl,'緊急連絡用LINEのURL') ||
+      recoveryUrlError(statusUrl,'障害情報ページのURL');
+    if(invalid) {
+      message(feedback,invalid,true);
+      (recoveryUrlError(officialLineUrl,'') ? line : status).focus();
+      return;
+    }
+    const sequence=++recoverySequence;
+    busy=true;
+    line.disabled=status.disabled=submit.disabled=true;
+    submit.textContent='保存しています…';
+    message(feedback,'公開設定を保存しています。');
+    try {
+      const result=await api('/api/owner/recovery','PUT',{officialLineUrl,statusUrl,revision});
+      if(sequence!==recoverySequence || view!=='recovery' || !form.isConnected)return;
+      revision=Number.isFinite(Number(result.revision))?Number(result.revision):revision;
+      line.value=result.officialLineUrl ?? officialLineUrl;
+      status.value=result.statusUrl ?? statusUrl;
+      conflict.hidden=true;
+      refreshRequired=false;
+      checkCurrent.hidden=true;
+      message(feedback,'公開設定を保存しました。ログイン画面と利用者設定に反映されます。');
+    } catch(error) {
+      if(sequence!==recoverySequence || view!=='recovery' || !form.isConnected)return;
+      if(error.status===409) {
+        let refreshed=false;
+        try {
+          const latest=await api('/api/owner/recovery');
+          if(sequence!==recoverySequence || view!=='recovery' || !form.isConnected)return;
+          refreshed=showCurrent(latest);
+        } catch {
+          // 入力内容を優先して保持し、次回の明示的な再読込に任せる。
+        }
+        refreshRequired=!refreshed;
+        checkCurrent.hidden=refreshed;
+        message(feedback,refreshed?
+          '別の画面で設定が更新されました。入力内容は保持しています。現在公開されている内容と見比べ、もう一度「公開設定を保存」を押すと、この内容で更新します。':
+          '別の画面で設定が更新されました。入力内容は保持していますが、現在の公開設定を取得できませんでした。確認してから保存してください。',true);
+      } else {
+        message(feedback,error.message,true);
+      }
+    } finally {
+      if(sequence===recoverySequence && form.isConnected) {
+        busy=false;
+        line.disabled=status.disabled=false;
+        submit.disabled=refreshRequired;
+        submit.textContent='公開設定を保存';
+      }
+    }
+  });
+  return e('section',{class:'owner-panel owner-recovery-panel'},
+    e('div',{class:'owner-recovery-intro'},
+      e('h2',{},'サービス外でもつながれる連絡先'),
+      e('p',{},'保存したURLはログイン画面と利用者設定に公開されます。認証情報としては使用せず、ログイン方法にも影響しません。'),
+      e('p',{class:'owner-recovery-clear'},'案内を取り下げる場合は、対象の欄を空にして「公開設定を保存」を押してください。')),
+    form);
+}
+
 function resetInviteDialog() {
   $('owner-invite-form').reset();
   $('owner-invite-fields').hidden=false;
@@ -218,14 +356,14 @@ async function refresh() {
   const selected=view;
   const sequence=++requestSequence;
   const container=$('owner-content');
-  const loadPath='/api/owner/'+selected+(selected==='overview'?'':'?'+new URLSearchParams({q:query,offset:String(offset)}));
+  const loadPath='/api/owner/'+selected+(['overview','recovery'].includes(selected)?'':'?'+new URLSearchParams({q:query,offset:String(offset)}));
   $('owner-refresh').disabled=true;
   try {
     const includeInvites=selected==='businesses' && ownerSession?.me && !ownerSession.demo;
     const [data,invites]=await Promise.all([api(loadPath),
       includeInvites?api('/api/owner/business-invites?offset='+inviteOffset):null]);
     if(sequence!==requestSequence)return;
-    container.replaceChildren(selected==='overview'?overview(data):
+    container.replaceChildren(selected==='overview'?overview(data):selected==='recovery'?recoverySettings(data):
       selected==='businesses'?businessListing(data,invites):listing(selected,data));
   } catch(error) {
     if(sequence===requestSequence) {
@@ -240,6 +378,7 @@ async function refresh() {
 function choose(next) {
   if(!Object.hasOwn(views,next)) next='overview';
   view=next;
+  recoverySequence++;
   query='';
   offset=0;
   inviteOffset=0;

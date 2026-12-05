@@ -513,6 +513,11 @@ button.result:hover { background:#fff2eb; }
 .legal-links a { display:inline-flex; align-items:center; min-height:44px; min-width:44px; color:#6e283a; text-underline-offset:3px; }
 .legal-links #login-install { padding:0; font-size:inherit; text-decoration:underline; text-underline-offset:3px; }
 .login-phrase { display:inline-block; white-space:nowrap; }
+.recovery-links { padding-top:8px; border-top:1px solid var(--line); }
+.login-card .recovery-links { margin-top:16px; }
+.recovery-links p { margin:0; color:var(--muted); font-size:11px; }
+.recovery-links div { display:flex; flex-wrap:wrap; gap:0 16px; }
+.recovery-links a { display:inline-flex; align-items:center; min-height:44px; color:var(--coral-dark); font-size:12px; text-underline-offset:3px; }
 
 @media (max-width:280px) {
   .login .login-main { padding:12px 8px 20px; }

@@ -78,6 +78,8 @@ LINEのユーザー識別子は、LINEで友だち検索に使うIDとは別で�
 - 「設定」→「プロフィールと通知」で受け取り方を保存したあと、「テスト通知を送る」で確認できます。宛先は、開いている端末の登録済み通知先、または認証済みのメールアドレスです。送信後は端末の通知やメール受信箱で確認してください。
 - 本番の確認・通知メールはCloudflare Email Sendingの `TOWANOTE_EMAIL` バインディングと、十分長い `CONTACT_CODE_KEY` を使います。差出人は `TowaNote <notifications@notify.towanote.gurank.org>` に固定し、個人のメールアドレスや返信先は追加しません。メール通知は宛先の受信確認後、利用者が明示的に選んだ場合のみ送ります。別環境では `RESEND_API_KEY` と `RESEND_FROM` を代替の送信設定として使えます。
 - 障害時連絡と作品案内は別の任意登録です。通知や登録メールに会話本文・投稿者名は含めません。
+- サイト管理の「継続連絡」では、緊急連絡用LINEの友だち追加URLと、運営者が管理する外部の障害情報ページを設定できます。設定したURLはログイン画面と利用者の「大切な連絡」に表示されます。利用者は事前に友だち追加やブックマークを済ませ、TowaNoteの停止中も案内先を参照できます。LINEの友だち追加や外部ページへのアクセスは利用者がリンク先で行います。 [LINE公式アカウントの友だち追加用リンク](https://developers.line.biz/ja/docs/messaging-api/sharing-bot/)
+- LINE公式アカウントのガイドラインでは、アダルト関連としてメンズエステや関連する店舗・サービスの情報提供が制限例に含まれています。緊急連絡は運用状況の案内に使い、作品案内・外部リンクを含む各配信の可否は、内容と案内先に適用される利用規約を確認してください。 [LINE公式アカウントガイドライン](https://terms2.line.me/official_account_guideline_jp)
 - 障害時にアプリが使えなくても対応できるよう、必要な場合は、事前に同意済み連絡先だけを暗号化して退避できます。Workerの `RECOVERY_EXPORT_KEY` を明示的に設定すると、`scripts/contact-backup.mjs` を実行できます。暗号化パスフレーズは `RELAY_BACKUP_PASSPHRASE` で指定し、退避ファイルと別に保管します。
 - 連絡先を移行する場合は何を希望したかと撤回を引き継ぎます。配信サービス側でも解除ができる状態を作り、障害連絡の同意だけで作品案内を送ることは避けます。 [個人情報保護委員会のガイドライン](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/) · [消費者庁のメール広告案内](https://www.no-trouble.caa.go.jp/spam/about.html)
 

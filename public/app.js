@@ -264,6 +264,21 @@ function emailCodeLogin(workspaceCode, passwordAvailable) {
   return e('div',{class:'email-login'},link,fields);
 }
 
+function recoveryLinks(recovery) {
+  const destinations=[
+    [recovery?.officialLineUrl,'緊急連絡用LINEを開く'],
+    [recovery?.statusUrl,'障害情報を見る']
+  ];
+  const links=[];
+  for (const [url,label] of destinations) {
+    if (typeof url!=='string' || !url.startsWith('https://')) continue;
+    links.push(e('a',{href:url,target:'_blank',rel:'noopener noreferrer'},label));
+  }
+  if (!links.length) return null;
+  return e('nav',{class:'recovery-links','aria-label':'サービスが使えないとき'},
+    e('p',{},'障害時に備えて、案内先を登録・保存できます。'),e('div',{},...links));
+}
+
 function loginView(session, problem) {
   session = session || {};
   $('desk').hidden = true;
@@ -406,7 +421,7 @@ function loginView(session, problem) {
     e('main',{class:'login-main'},e('div',{class:'login-card'},
       e('h1',{},session.demo?'TowaNoteを体験':'TowaNoteにログイン'),
       !session.demo&&e('p',{class:'login-description'},loginPhrase('初回ログイン後に'),loginPhrase('プロフィールを設定できます。')),
-      form,!session.demo&&security,
+      form,!session.demo&&security,recoveryLinks(session.recovery),
       e('p',{class:'legal-links'},e('a',{href:'/terms'},'利用ルール'),
         e('a',{href:'/privacy'},'プライバシーポリシー'),install))),
     e('section',{class:'login-intro'},
@@ -1177,7 +1192,7 @@ async function accountDialog() {
     e('label',{class:'switch-row'},outage,e('span',{},e('b',{},'障害・メンテナンスの連絡'),e('small',{},'サービスが使えないときに限って送ります。'))),
     e('label',{class:'switch-row'},updates,e('span',{},e('b',{},'運営からの新着情報'),e('small',{},'新機能やコミュニティ便り。希望した場合だけ送ります。'))),
     e('p',{class:'privacy-note',icon:'lock'},'チャット本文はメールや端末の通知プレビューに表示しません。'),
-    e('div',{class:'form-actions'},contactSave));
+    e('div',{class:'form-actions'},contactSave),recoveryLinks(contact.recovery));
   if (!contact.deliveryAvailable && !contact.verified) contactSection.append(e('p',{class:'form-note'},'メール配信は現在準備中です。アドレスを認証しておくと、利用可能になったときに選べます。'));
   const noticeSection=notificationSection(notifications);
   const installSection=e('section',{class:'settings-section install-settings'},e('div',{class:'settings-heading'},e('span',{class:'settings-icon',icon:'download'}),e('div',{},e('h3',{},'ホーム画面から開く'),e('p',{},'ブラウザ版をアプリのようにすぐ開けます。'))),button('ホーム画面への追加方法',installDialog,{class:'button'}));

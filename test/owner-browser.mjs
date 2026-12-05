@@ -108,10 +108,117 @@ try {
   await ownerDialog.getByLabel('操作理由',{exact:true}).fill('公式配信停止の確認');
   await button(ownerDialog,'確定').click();
   await account.getByText('停止中',{exact:true}).waitFor();
+
+  const recoveryURL=origin+prefix+'/api/owner/recovery';
+  const recoveryInitialResponse=await owner.request.get(recoveryURL);
+  assert.equal(recoveryInitialResponse.status(),200);
+  const recoveryInitial=await recoveryInitialResponse.json();
+  await button(owner,'継続連絡').click();
+  await heading(owner,'継続連絡').waitFor();
+  await owner.getByText('希望した利用者がリンク先で友だち追加できます。',{exact:false}).waitFor();
+  await owner.getByText('ログイン画面と利用者設定に公開されます。',{exact:false}).waitFor();
+  const lineInput=owner.getByLabel('緊急連絡用LINEのURL（任意）',{exact:true});
+  const statusInput=owner.getByLabel('外部の障害情報ページ（任意）',{exact:true});
+  const saveRecovery=button(owner,'公開設定を保存');
+  const recoveryRun=Date.now();
+  const uiLine='https://line.me/R/ti/p/%40owner_ui_'+recoveryRun;
+  const uiStatus='https://status.example.com/owner-ui-'+recoveryRun;
+  const concurrentLine='https://line.me/R/ti/p/%40owner_race_'+recoveryRun;
+  const concurrentStatus='https://status.example.com/owner-race-'+recoveryRun;
+  await lineInput.fill('https://example.com/not-a-line-link');
+  await statusInput.fill(uiStatus);
+  const invalidResponse=owner.waitForResponse(response=>response.url()===recoveryURL &&
+    response.request().method()==='PUT' && response.status()===400);
+  await saveRecovery.click();
+  await invalidResponse;
+  await owner.getByText('公式LINEの友だち追加URLを確認してください。',{exact:true}).waitFor();
+  assert.equal(await lineInput.inputValue(),'https://example.com/not-a-line-link');
+  assert.equal(await statusInput.inputValue(),uiStatus);
+  await lineInput.fill(uiLine);
+  const concurrent=await owner.request.put(recoveryURL,{headers:{Origin:origin},data:{
+    officialLineUrl:concurrentLine,statusUrl:concurrentStatus,revision:recoveryInitial.revision
+  }});
+  assert.equal(concurrent.status(),200);
+  const staleResponse=owner.waitForResponse(response=>response.url()===recoveryURL &&
+    response.request().method()==='PUT' && response.status()===409);
+  await saveRecovery.click();
+  await staleResponse;
+  await owner.getByText('入力内容は保持しています。',{exact:false}).waitFor();
+  await owner.getByText(concurrentLine,{exact:true}).waitFor();
+  await owner.getByText(concurrentStatus,{exact:true}).waitFor();
+  assert.equal(await lineInput.inputValue(),uiLine);
+  assert.equal(await statusInput.inputValue(),uiStatus);
+  const savedResponse=owner.waitForResponse(response=>response.url()===recoveryURL &&
+    response.request().method()==='PUT' && response.status()===200);
+  await saveRecovery.click();
+  await savedResponse;
+  await owner.getByText('公開設定を保存しました。',{exact:false}).waitFor();
+  const saved=await (await owner.request.get(recoveryURL)).json();
+  assert.deepEqual(saved,{officialLineUrl:uiLine,statusUrl:uiStatus,revision:recoveryInitial.revision+2});
+
+  const retryLine='https://line.me/R/ti/p/%40owner_retry_'+recoveryRun;
+  const retryStatus='https://status.example.com/owner-retry-'+recoveryRun;
+  const concurrentRetryLine='https://line.me/R/ti/p/%40owner_race_b_'+recoveryRun;
+  const concurrentRetryStatus='https://status.example.com/owner-race-b-'+recoveryRun;
+  await lineInput.fill(retryLine);
+  await statusInput.fill(retryStatus);
+  const concurrentRetry=await owner.request.put(recoveryURL,{headers:{Origin:origin},data:{
+    officialLineUrl:concurrentRetryLine,statusUrl:concurrentRetryStatus,revision:saved.revision
+  }});
+  assert.equal(concurrentRetry.status(),200);
+  let failNextRecoveryGet=true;
+  await owner.route(recoveryURL,async route=>{
+    if(route.request().method()==='GET' && failNextRecoveryGet) {
+      failNextRecoveryGet=false;
+      await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'一時的に確認できません。'})});
+    } else await route.continue();
+  });
+  const staleWithoutRefresh=owner.waitForResponse(response=>response.url()===recoveryURL &&
+    response.request().method()==='PUT' && response.status()===409);
+  await saveRecovery.click();
+  await staleWithoutRefresh;
+  const checkCurrent=button(owner,'現在の公開設定を確認');
+  await checkCurrent.waitFor();
+  assert.equal(await saveRecovery.isDisabled(),true);
+  assert.equal(await lineInput.inputValue(),retryLine);
+  assert.equal(await statusInput.inputValue(),retryStatus);
+  await checkCurrent.click();
+  await owner.getByText(concurrentRetryLine,{exact:true}).waitFor();
+  await owner.getByText(concurrentRetryStatus,{exact:true}).waitFor();
+  assert.equal(await saveRecovery.isEnabled(),true);
+  await owner.unroute(recoveryURL);
+  const savedAfterRetry=owner.waitForResponse(response=>response.url()===recoveryURL &&
+    response.request().method()==='PUT' && response.status()===200);
+  await saveRecovery.click();
+  await savedAfterRetry;
+  await lineInput.fill('');
+  await statusInput.fill('');
+  const clearedResponse=owner.waitForResponse(response=>response.url()===recoveryURL &&
+    response.request().method()==='PUT' && response.status()===200);
+  await saveRecovery.click();
+  await clearedResponse;
+  const cleared=await (await owner.request.get(recoveryURL)).json();
+  assert.deepEqual(cleared,{officialLineUrl:'',statusUrl:'',revision:recoveryInitial.revision+5});
+  if(recoveryInitial.officialLineUrl || recoveryInitial.statusUrl) {
+    const restored=await owner.request.put(recoveryURL,{headers:{Origin:origin},data:{
+      officialLineUrl:recoveryInitial.officialLineUrl,statusUrl:recoveryInitial.statusUrl,revision:cleared.revision
+    }});
+    assert.equal(restored.status(),200);
+  }
+
   await button(owner,'操作履歴').click();
+  await owner.getByText('継続連絡を更新',{exact:true}).first().waitFor();
   await owner.getByText('公式配信停止の確認',{exact:true}).waitFor();
   await owner.getByText('内容を確認したため',{exact:true}).waitFor();
   await owner.setViewportSize({width:390,height:844});
+  await button(owner,'継続連絡').click();
+  await heading(owner,'継続連絡').waitFor();
+  assert(await owner.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await lineInput.focus();
+  await owner.keyboard.press('Tab');
+  assert(await statusInput.evaluate(element=>element===document.activeElement));
+  await owner.keyboard.press('Tab');
+  assert(await saveRecovery.evaluate(element=>element===document.activeElement));
   await button(owner,'概要').click();
   await heading(owner,'概要').waitFor();
   await owner.getByText('未対応の通報',{exact:true}).waitFor();
@@ -119,7 +226,7 @@ try {
   await button(owner,'ログアウト').click();
   await button(owner,'テスト管理画面を開く').waitFor();
   assert.equal((await context.request.get(origin+prefix+'/api/owner/overview')).status(),401);
-  console.log('Platform owner: member and Business isolation, reporting, reversible access, campaign controls, audit and mobile passed.');
+  console.log('Platform owner: isolation, reporting, reversible access, recovery contacts, conflict handling, audit, keyboard and mobile passed.');
 } finally {
   await browser.close();
   await local?.stop();
