@@ -99,6 +99,7 @@ export class RelayWorkspace extends DurableObject {
           accountSid:this.env.TWILIO_ACCOUNT_SID, authToken:this.env.TWILIO_AUTH_TOKEN,
           serviceSid:this.env.TWILIO_VERIFY_SERVICE_SID, subjectKey:this.env.SMS_SUBJECT_KEY
         },
+        emailSettings:demo ? undefined : {apiKey:this.env.FIREBASE_AUTH_API_KEY,pilot:this.env.PILOT_EMAIL_LOGIN},
         settings:demo ? {} : {
           google:{id:this.env.GOOGLE_CLIENT_ID,secret:this.env.GOOGLE_CLIENT_SECRET},
           line:{id:this.env.LINE_CLIENT_ID,secret:this.env.LINE_CLIENT_SECRET,allowed:this.env.LINE_LOGIN_ALLOWED==='true'}

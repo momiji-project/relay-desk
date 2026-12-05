@@ -99,6 +99,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     roomPasswordKey:process.env.ROOM_PASSWORD_KEY,
     smsSettings:{accountSid:process.env.TWILIO_ACCOUNT_SID,authToken:process.env.TWILIO_AUTH_TOKEN,
       serviceSid:process.env.TWILIO_VERIFY_SERVICE_SID,subjectKey:process.env.SMS_SUBJECT_KEY},
+    emailSettings:{apiKey:process.env.FIREBASE_AUTH_API_KEY,pilot:process.env.PILOT_EMAIL_LOGIN},
     settings,sendMail:sendMail || undefined,contactCodeKey:process.env.CONTACT_CODE_KEY,articleHosts:process.env.SUBSCRIPTION_HOSTS,
     vapid:{subject:process.env.VAPID_SUBJECT,publicKey:process.env.VAPID_PUBLIC_KEY,privateKey:process.env.VAPID_PRIVATE_KEY}})
     .listen(port,host,() => console.log('TowaNote  ' + baseUrl));

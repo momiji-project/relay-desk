@@ -111,6 +111,48 @@ function setDetailsOpen(open) {
   localStorage.setItem('relay-details-open',open?'1':'0');
 }
 
+const loginPhrase = value => e('span',{class:'login-phrase','data-qc-phrase':''},value);
+
+function emailLogin(workspaceCode) {
+  const email = e('input',{id:'login-email',name:'email',type:'email',autocomplete:'username',maxlength:254,required:true});
+  const password = e('input',{id:'login-password',name:'password',type:'password',autocomplete:'current-password',maxlength:1024,required:true});
+  const errorMessage = e('p',{class:'form-error email-login-error',role:'alert',hidden:true});
+  const submit = e('button',{type:'submit',class:'button primary'},'ログイン');
+  const open = location.hash === '#email-login';
+  const fields = e('form',{id:'email-login',class:'email-login-fields',method:'post',hidden:!open,'aria-label':'メールでログイン'},
+    e('label',{for:email.id},'メールアドレス'),email,
+    e('label',{for:password.id},'パスワード'),password,errorMessage,submit);
+  const link = e('a',{href:'#email-login',class:'email-login-link','aria-controls':fields.id,'aria-expanded':String(open)},'メールでログインはこちら');
+  link.addEventListener('click',event => {
+    event.preventDefault();
+    fields.hidden = false;
+    link.setAttribute('aria-expanded','true');
+    history.replaceState(null,'',link.hash);
+    email.focus();
+  });
+  fields.addEventListener('submit',async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    errorMessage.hidden = true;
+    try {
+      await api('/api/auth/email/login','POST',{email:email.value,password:password.value,code:workspaceCode?.value});
+      location.replace(entryPath);
+    } catch (error) {
+      errorMessage.hidden = false;
+      const credentialError = 'メールアドレスまたはパスワードを確認してください。';
+      if (error.message === credentialError) {
+        errorMessage.replaceChildren(loginPhrase('メールアドレスまたは'),loginPhrase('パスワードを'),loginPhrase('確認してください。'));
+      } else {
+        errorMessage.textContent = error.message;
+      }
+      password.select();
+      submit.disabled = false;
+    }
+  });
+  return e('div',{class:'email-login'},link,fields);
+}
+
 function loginView(session, problem) {
   session = session || {};
   $('desk').hidden = true;
@@ -119,9 +161,8 @@ function loginView(session, problem) {
   const security = e('section',{class:'login-assurance','aria-labelledby':'login-assurance-title'},
     e('span',{class:'login-assurance-icon',icon:'lock','aria-hidden':'true'}),
     e('div',{},e('h3',{id:'login-assurance-title'},'認証情報の取り扱い'),
-      e('p',{},'Google・LINEの認証情報は、ログインとアカウント確認にだけ使用します。認証元のプロフィールやメールアドレスは連絡先へ取り込まず、チャットにも公開しません。'),
-      e('p',{},'SMSの電話番号も認証だけに使用します。通知用メールアドレスは、ログイン後に希望する方だけが別途登録できます。'),
-      e('a',{href:'/privacy'},'個人情報の取り扱いを確認する')));
+      e('p',{},loginPhrase('認証情報は'),loginPhrase('ログイン時の本人確認に'),loginPhrase('使います。')),
+      e('p',{},loginPhrase('チャットでは'),loginPhrase('ニックネームで'),loginPhrase('参加できます。'))));
   const providers = e('div',{class:'provider-buttons'});
   const form = e('div',{class:'login-form'});
   let code;
@@ -132,15 +173,13 @@ function loginView(session, problem) {
   }
   for (const [value,label] of [['google','Google'],['line','LINE']]) {
     if (!configuredProviders.includes(value)) continue;
-    const mark = e('span',{class:'provider-mark '+value,'aria-hidden':'true'},value==='google' ? 'G' : 'LINE');
-    const authButton = button(label+'でサインイン',call(async () => {
+    const authButton = button(label+'でログイン',call(async () => {
       authButton.disabled = true;
       try {
         const response = await api('/auth/'+value+'/start','POST',{code:code?.value});
         window.location.assign(response.location);
       } finally { authButton.disabled = false; }
     }),{class:'button provider provider-'+value,'data-auth-provider':value});
-    authButton.prepend(mark);
     providers.append(authButton);
   }
   if (providers.childElementCount) form.append(providers);
@@ -231,8 +270,9 @@ function loginView(session, problem) {
       smsError,phoneStep,codeStep));
   }
 
-  if (!configuredProviders.length && session.smsAvailable !== true && !session.demo) {
-    form.append(e('p',{class:'empty-note auth-unavailable',role:'status'},'ログインは準備中です。体験版で画面と機能をお試しいただけます。'));
+  if (session.emailAvailable === true) form.append(emailLogin(code));
+  if (!configuredProviders.length && !session.emailAvailable && !session.smsAvailable && !session.demo) {
+    form.append(e('p',{class:'empty-note auth-unavailable',role:'status'},'ログインは準備中です。'));
   }
   if (problem) form.prepend(e('p',{role:'alert',class:'form-error'},problem));
   const local = e('div',{class:'demo-start'});
@@ -247,31 +287,24 @@ function loginView(session, problem) {
       e('b',{},webDemo?'公開体験版':'ローカル体験'),
       e('p',{},webDemo?'このブラウザ専用のサンプル会話です。セッションは1時間で終了します。':
         '別のブラウザやシークレットウィンドウで別の人を選ぶと、リアルタイムの会話を試せます。'),local));
-  } else if (session.poll) {
-    form.append(e('section',{class:'login-demo'},e('b',{},'まずは画面を試す'),
-      e('p',{},'登録せずに、サンプルの会話と主な機能を確認できます。'),
-      e('a',{class:'button demo-entry',href:'/demo','data-testid':'public-demo-entry'},'サンプルデータで体験する')));
   }
   $('login').replaceChildren(
+    e('main',{class:'login-main'},e('div',{class:'login-card'},
+      e('h1',{},session.demo?'TowaNoteを体験':'TowaNoteにログイン'),
+      !session.demo&&e('p',{class:'login-description'},loginPhrase('初回ログイン後に'),loginPhrase('プロフィールを設定できます。')),
+      form,!session.demo&&security,
+      e('p',{class:'legal-links'},e('a',{href:'/terms'},'利用ルール'),
+        e('a',{href:'/privacy'},'プライバシーポリシー')))),
     e('section',{class:'login-intro'},
       e('a',{class:'login-brand',href:entryPath,'aria-label':'TowaNote トップ'},
         e('img',{class:'login-brand-icon',src:'/icons/icon-512.png',alt:'',width:'56',height:'56'}),
-        e('span',{},'Towa',e('b',{},'Note'))),
-      e('div',{class:'login-lead'},e('p',{class:'login-kicker'},'会話と記録を、長く大切に'),
-        e('h1',{},'グループの会話も、\n個別の相談も、\nひとつに。'),
-        e('p',{},'TowaNoteは、招待制のルームと1対1のダイレクトメッセージを安心して使い分けられる、コミュニティ向けチャットです。')),
+        e('span',{},'TowaNote')),
+      e('p',{class:'login-lead'},'招待制のコミュニティチャット'),
       e('div',{class:'login-features','aria-label':'TowaNoteの主な機能'},
-        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'link'}),e('div',{},e('h2',{},'ルームへかんたん招待'),e('p',{},'URL・QRコード・参加コードでメンバーを招待できます。'))),
-        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'lock'}),e('div',{},e('h2',{},'1対1の会話は非公開'),e('p',{},'ダイレクトメッセージは当事者だけに表示されます。'))),
-        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'note'}),e('div',{},e('h2',{},'会話ごとに整理'),e('p',{},'固定メッセージ、ノート、タスク、共有ファイルをまとめられます。'))),
-        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'bell'}),e('div',{},e('h2',{},'アプリと通知に対応'),e('p',{},'ホーム画面へ追加し、端末通知やメール通知を選べます。')))),
-      e('p',{class:'login-footnote'},'TowaNote  ·  大切なつながりを、途切れさせない。')),
-    e('main',{class:'login-main'},e('div',{class:'login-card'},
-      e('p',{class:'eyebrow'},'MEMBER SIGN IN'),
-      e('h2',{},'参加・ログイン'),
-      e('p',{class:'login-description'},'案内された方法で認証してください。初めて参加する方は、認証後にチャットで使うニックネームとアイコンを設定できます。'),
-      form,security,
-      e('p',{class:'legal-links'},'続行すると ',e('a',{href:'/terms'},'利用ルール'),' と ',e('a',{href:'/privacy'},'プライバシーポリシー'),' に同意したものとみなされます。')))
+        e('div',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'link'}),'リンク・QR招待'),
+        e('div',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'lock'}),'非公開の1対1チャット'),
+        e('div',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'note'}),'ノートとタスク'),
+        e('div',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'bell'}),'端末への通知')))
   );
 }
 

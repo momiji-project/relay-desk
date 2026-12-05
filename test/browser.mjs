@@ -10,6 +10,28 @@ try {
   browser = await chromium.launch({channel:process.env.RELAY_BROWSER || 'chrome'});
   const issues = [];
   if (out) await mkdir(out,{recursive:true});
+  const signIn = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2});
+  await signIn.route('**/api/session',route=>route.fulfill({json:{providers:['google','line'],emailAvailable:true}}));
+  await signIn.route('**/api/auth/email/login',route=>route.fulfill({
+    status:401,json:{error:'メールアドレスまたはパスワードを確認してください。'}
+  }));
+  await signIn.goto(url);
+  await signIn.getByRole('heading',{name:'TowaNoteにログイン'}).waitFor();
+  assert.equal(await signIn.locator('.login-demo').count(),0);
+  assert.equal(await signIn.getByText('グループの会話も、',{exact:false}).count(),0);
+  assert.deepEqual(await signIn.locator('[data-auth-provider]').evaluateAll(buttons=>buttons.map(button=>button.dataset.authProvider)),['google','line']);
+  assert.equal(await signIn.locator('#email-login').isVisible(),false);
+  if (out) await signIn.screenshot({path:out+'/production-login.png',fullPage:true});
+  await signIn.getByRole('link',{name:'メールでログインはこちら'}).click();
+  assert.equal(await signIn.evaluate(()=>document.activeElement.id),'login-email');
+  await signIn.getByLabel('メールアドレス',{exact:true}).fill('login@example.com');
+  await signIn.getByLabel('パスワード',{exact:true}).fill('Incorrect-Password!');
+  await signIn.getByRole('button',{name:'ログイン',exact:true}).click();
+  await signIn.getByRole('alert').getByText('メールアドレスまたはパスワードを確認してください。').waitFor();
+  assert(await signIn.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await signIn.close();
+  console.log('Production sign-in: provider placement, email link, focus and error feedback passed.');
+
   async function as(name, options={}) {
     const context = await browser.newContext(options);
     const page = await context.newPage();

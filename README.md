@@ -46,13 +46,16 @@ npm run demo
 | --- | --- | --- |
 | Google | `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | `/auth/google/callback` |
 | LINE Login | `LINE_CLIENT_ID`、`LINE_CLIENT_SECRET`、`LINE_LOGIN_ALLOWED=true` | `/auth/line/callback` |
+| メールとパスワード | `FIREBASE_AUTH_API_KEY` | アプリ内で入力 |
 | SMS | `TWILIO_ACCOUNT_SID`、`TWILIO_AUTH_TOKEN`、`TWILIO_VERIFY_SERVICE_SID`、`SMS_SUBJECT_KEY` | アプリ内で確認コード入力 |
 
 公開用のコールバックには `https://towanote.gurank.org` を先頭に付けて登録します。Google CloudのGoogle Auth Platformでウェブアプリ用OAuthクライアントを作り、LINE DevelopersでWeb用のLINE Loginチャネルを作ります。Googleの要求範囲は `openid email`、LINEは `openid` です。ログインには各サービスの識別子を使い、メールアドレスやプロフィールを連絡先へ取り込みません。初回サインイン後に表示用のニックネームを選びます。招待制の環境ではWorkerの `WORKSPACE_ACCESS_CODE` を設定します。 [Google Auth Platform](https://support.google.com/cloud/answer/15544987?hl=en) · [LINE Login Web連携](https://developers.line.biz/ja/docs/line-login/integrate-line-login/)
 
 SMSは日本の携帯電話番号を対象とします。実配信に使うTwilio Verifyは従量課金です。TowaNoteは、電話番号から専用の鍵で作った照合値をアカウント識別子として保存します。この鍵は発行後も維持します。 [Twilio Verify](https://www.twilio.com/docs/verify) · [Verifyの料金](https://www.twilio.com/ja-jp/verify/pricing)
 
-Firebase Authenticationだけを利用し、会話や添付の保存先を維持することもできます。Googleは標準プロバイダーとして設定できます。実SMS送信はBlazeが必要です。LINEをFirebaseへ集約するには、Identity PlatformのOIDC互換性を確認するか、LINEでの認証後にサーバーからFirebase用のカスタムトークンを発行する構成が必要です。 [Google認証](https://firebase.google.com/docs/auth/web/google-signin) · [SMS認証の上限](https://firebase.google.com/docs/auth/limits) · [カスタム認証](https://firebase.google.com/docs/auth/admin/create-custom-tokens)
+メールログインを有効にするには、専用のFirebaseプロジェクトのAuthenticationで「メール/パスワード」を設定し、Web APIキーをWorkerへ登録します。メールアドレス確認済みの登録ユーザーがログインできます。初期運用ではメールユーザーを管理者が発行します。 [Firebaseのメール・パスワード認証](https://firebase.google.com/docs/auth/web/password-auth)
+
+期間限定の動作確認用ユーザーは `PILOT_EMAIL_LOGIN` に設定できます。指定ドメインのテスト用メールアドレス、十分に長いランダムなパスワードから作ったダイジェスト、有効期限を登録します。設定形式は `.env.example` を参照してください。
 
 LINEのユーザー識別子は、LINEで友だち検索に使うIDとは別です。公式アカウントによる通知は、ログインと別の連携です。公式アカウントからのプッシュには友だち追加などの条件や利用規約が適用されます。 [LINEユーザー識別子](https://developers.line.biz/ja/faq/) · [LINE Messaging API](https://developers.line.biz/ja/reference/messaging-api/#send-push-message) · [LINE Loginボタンのガイドライン](https://terms2.line.me/LINE_Developers_Guidelines_for_Login_Button)
 

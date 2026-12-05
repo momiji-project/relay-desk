@@ -4,6 +4,7 @@ import { avatarKeys } from './chat-store.mjs';
 import { createOperations } from './operations.mjs';
 import { createRoomAccess } from './room-access.mjs';
 import { createSmsAuth } from './sms-auth.mjs';
+import { createEmailAuth } from './email-auth.mjs';
 
 const hour = 3_600_000;
 const maxId = Number.MAX_SAFE_INTEGER;
@@ -71,7 +72,7 @@ const cookieValue = (req, name) => (req.headers.cookie || '').split(';').map(v =
 export function createApi({
   store, baseUrl, demo = false, poll = false, workspaceCode = '', settings = {},
   providers = makeProviders(settings), sendMail, contactCodeKey = secret(), operatorBootstrapCode = '',
-  roomPasswordKey, smsSettings, extension, extensions = []
+  roomPasswordKey, smsSettings, emailSettings, extension, extensions = []
 }) {
   const base = new URL(baseUrl);
   const loopback = new Set(['127.0.0.1','localhost','[::1]']);
@@ -93,7 +94,8 @@ export function createApi({
   const hooks = [roomAccess.extension,...requestedHooks];
   const operations = createOperations({store,baseUrl,demo,poll,bootstrapCode:operatorBootstrapCode,roomAccess});
   const sms = createSmsAuth({store,settings:smsSettings,baseUrl,demo,poll});
-  const audience = demo ? "provider='demo'" : "provider IN ('google','line','sms')";
+  const email = createEmailAuth({settings:emailSettings,demo});
+  const audience = demo ? "provider='demo'" : "provider IN ('google','line','sms','firebase-email','pilot-email')";
   const listeners = new Set();
   const attempts = new Map();
 
@@ -193,11 +195,15 @@ export function createApi({
     }
     return flags;
   }
-  function session(req, res, uid) {
+  function session(req, res, uid, absoluteExpiry) {
+    const now = Date.now();
+    if (absoluteExpiry !== undefined) requireThat(Number.isSafeInteger(absoluteExpiry) && absoluteExpiry > now,
+      401,'メールアドレスまたはパスワードを確認してください。');
+    const expires = absoluteExpiry === undefined ? now + 12*hour : Math.min(now + 12*hour,absoluteExpiry);
     if (cookieValue(req, sessionCookie)) revoke(req);
     const token = secret();
-    store.run('INSERT INTO sessions VALUES (?,?,?)', hash(token), uid, Date.now() + 12*hour);
-    cookie(res, sessionCookie, token, 12*3600);
+    store.run('INSERT INTO sessions VALUES (?,?,?)', hash(token), uid, expires);
+    cookie(res, sessionCookie, token, Math.ceil((expires-now)/1000));
   }
   function revoke(req) {
     const tokenHash = hash(cookieValue(req, sessionCookie));
@@ -288,11 +294,16 @@ export function createApi({
       if (await sms.route({path,method,req,res,input,json,requireThat,cookie,cookieValue,throttle,session,store,checkWorkspaceCode})) return;
       throw new Problem(404,'指定された操作は見つかりません。');
     }
+    if (path.startsWith('/api/auth/email/')) {
+      if (await email.route({path,method,req,res,input,json,requireThat,throttle,session,store,checkWorkspaceCode})) return;
+      throw new Problem(404,'指定された操作は見つかりません。');
+    }
     const token = cookieValue(req, sessionCookie);
     const user = identity(token) ? userFor(hash(token)) : null;
     if (path === '/api/session' && method === 'GET') {
       const me = user ? {id:user.id,provider:user.provider,...publicProfile(user)} : null;
-      return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,smsAvailable:sms.available,...sessionFeatures()});
+      return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,
+        smsAvailable:sms.available,emailAvailable:email.available,...sessionFeatures()});
     }
     if (path === '/api/demo' && method === 'POST' && demo) {
       throttle('demo:'+req.socket.remoteAddress,30);
