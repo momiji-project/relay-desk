@@ -548,8 +548,13 @@ export function createBusiness({store,media,demo=false}={}) {
         currentAgain();
         store.run('UPDATE business_assets SET ready=1 WHERE id=? AND account=?',id,account);
       } catch (error) {
-        try { await media?.delete?.(id); } catch { /* A later storage sweep may retry provider cleanup. */ }
-        store.run('DELETE FROM business_assets WHERE id=? AND ready=0',id);
+        let cleaned = false;
+        try {
+          await media?.delete?.(id);
+          cleaned = true;
+        } catch { /* Keep the failed upload hidden until the provider confirms deletion. */ }
+        if (cleaned) store.run('DELETE FROM business_assets WHERE id=? AND account=? AND ready=0',id,account);
+        else store.run('UPDATE business_assets SET ready=2 WHERE id=? AND account=? AND ready=0',id,account);
         throw error;
       }
       return json(res,201,{id});
@@ -683,22 +688,20 @@ export function createBusiness({store,media,demo=false}={}) {
     sweeping = (async()=>{
       const now = Date.now();
       store.run('DELETE FROM business_previews WHERE expires<=?',now);
-      const candidates = store.all(`SELECT id FROM business_assets
-        WHERE ready IN (0,1,2) AND created<? AND NOT (${referencedAssetSql()}) LIMIT 20`,now-orphanLifetime);
+      const canDeleteExternal = typeof media?.delete === 'function' ? 1 : 0;
+      const candidates = store.all(`SELECT id,ready FROM business_assets
+        WHERE (ready=2 OR (ready IN (0,1) AND created<?))
+          AND (body IS NOT NULL OR ?=1)
+          AND NOT (${referencedAssetSql()}) LIMIT 20`,now-orphanLifetime,canDeleteExternal);
       for (const candidate of candidates) {
-        const claimed = store.transaction(()=>{
-          store.run(`UPDATE business_assets SET ready=2 WHERE id=? AND ready IN (0,1,2)
-            AND NOT (${referencedAssetSql()})`,candidate.id);
-          return store.get('SELECT id FROM business_assets WHERE id=? AND ready=2',candidate.id);
-        });
+        const claimed = store.get(`UPDATE business_assets SET ready=2 WHERE id=? AND ready=?
+          AND NOT (${referencedAssetSql()}) RETURNING body IS NULL AS external`,candidate.id,candidate.ready);
         if (!claimed) continue;
         try {
-          await media?.delete?.(candidate.id);
+          if (claimed.external) await media.delete(candidate.id);
           store.run(`DELETE FROM business_assets WHERE id=? AND ready=2
             AND NOT (${referencedAssetSql()})`,candidate.id);
-        } catch {
-          store.run('UPDATE business_assets SET ready=1 WHERE id=? AND ready=2',candidate.id);
-        }
+        } catch { /* The provider may already be cleaning up. Never make the row usable again. */ }
       }
     })().finally(()=>{ sweeping=null; });
     return sweeping;

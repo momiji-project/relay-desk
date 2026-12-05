@@ -267,3 +267,72 @@ test('公開デモの画像予約はアカウント単位の10MiB上限を競合
     'Content-Type':'image/png'
   })).status,413);
 });
+
+test('外部画像保存の失敗は非公開のまま保持し削除を再試行する',async t => {
+  const temp=await mkdtemp(join(tmpdir(),'towanote-business-asset-failure-'));
+  const dbFile=join(temp,'db.sqlite');
+  t.after(()=>rm(temp,{recursive:true,force:true}));
+  let allowDelete=false;
+  let failedId='';
+  const media={
+    async put(id) {
+      failedId=id;
+      throw new Error('synthetic upload failure');
+    },
+    async get() { throw new Error('an incomplete asset must not be read'); },
+    async delete(id) {
+      assert.equal(id,failedId);
+      if (!allowDelete) throw new Error('synthetic cleanup failure');
+    }
+  };
+  const {operator,account}=await scenario(t,{dbFile,media});
+  const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const failed=await operator('/api/manage/accounts/'+account+'/assets','POST',pixel,{'Content-Type':'image/png'});
+  assert.equal(failed.status,500);
+  assert.equal((await operator('/api/manage/accounts/'+account+'/assets/'+failedId)).status,404);
+
+  const database=new Store(dbFile,'demo');
+  try {
+    assert.deepEqual({...database.get('SELECT id,ready,body FROM business_assets WHERE id=?',failedId)}, {
+      id:failedId,ready:2,body:null
+    });
+    allowDelete=true;
+    await createBusiness({store:database,media}).sweep();
+    assert.equal(database.get('SELECT 1 FROM business_assets WHERE id=?',failedId),undefined);
+  } finally { database.db.close(); }
+});
+
+test('外部ストレージ削除中は未使用画像を隠し、設定の欠落で参照を失わない',async t => {
+  const temp=await mkdtemp(join(tmpdir(),'towanote-business-asset-sweep-'));
+  const dbFile=join(temp,'db.sqlite');
+  t.after(()=>rm(temp,{recursive:true,force:true}));
+  const deleted=[];
+  let allowDelete=false;
+  const media={
+    async put() {},
+    async get() { return null; },
+    async delete(id) {
+      if (!allowDelete) throw new Error('synthetic provider failure');
+      deleted.push(id);
+    }
+  };
+  const {operator,account}=await scenario(t,{dbFile,media});
+  const database=new Store(dbFile,'demo');
+  try {
+    const readyId='ready-asset';
+    const pendingId='pending-asset';
+    database.run('INSERT INTO business_assets VALUES (?,?,?,?,?,1,NULL)',readyId,account,'image/png',8,1);
+    database.run('INSERT INTO business_assets VALUES (?,?,?,?,?,0,NULL)',pendingId,account,'image/png',8,1);
+    await createBusiness({store:database}).sweep();
+    assert.equal(database.get('SELECT ready FROM business_assets WHERE id=?',readyId)?.ready,1);
+    const business=createBusiness({store:database,media});
+    await business.sweep();
+    assert.deepEqual(database.all('SELECT id,ready FROM business_assets ORDER BY id').map(row=>({...row})),[
+      {id:pendingId,ready:2},{id:readyId,ready:2}
+    ]);
+    allowDelete=true;
+    await business.sweep();
+    assert.deepEqual(deleted.sort(),[pendingId,readyId]);
+    assert.deepEqual(database.all('SELECT id FROM business_assets WHERE id IN (?,?)',pendingId,readyId),[]);
+  } finally { database.db.close(); }
+});
