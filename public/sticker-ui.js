@@ -40,6 +40,7 @@ export function stickerPicker({defaultCharacter,onSend,preferences}) {
   let pending=false;
   let saving=false;
   let returningTo;
+  let restorePickerHeader;
   let view='all';
   let saved;
   let failed=false;
@@ -80,6 +81,18 @@ export function stickerPicker({defaultCharacter,onSend,preferences}) {
     error.hidden=true;
     confirmation.hidden=false;
     browsing.inert=true;
+    const dialog=root.closest('dialog');
+    const outerClose=dialog?.querySelector(':scope > :is(.dialog-header,header) button');
+    if (outerClose) {
+      outerClose.inert=true;
+      outerClose.setAttribute('aria-hidden','true');
+      restorePickerHeader=()=>{
+        outerClose.inert=false;
+        outerClose.removeAttribute('aria-hidden');
+        dialog.removeEventListener('close',restorePickerHeader);
+      };
+      dialog.addEventListener('close',restorePickerHeader,{once:true});
+    }
     updateActions();
     close.focus({preventScroll:true});
   }
@@ -90,6 +103,8 @@ export function stickerPicker({defaultCharacter,onSend,preferences}) {
     const scroll=results.scrollTop;
     confirmation.hidden=true;
     browsing.inert=false;
+    restorePickerHeader?.();
+    restorePickerHeader=undefined;
     selected=null;
     if (refreshOnClose) {
       refreshOnClose=false;
@@ -157,10 +172,19 @@ export function stickerPicker({defaultCharacter,onSend,preferences}) {
   });
 
   root.addEventListener('keydown',event=>{
-    if (event.key!=='Escape' || confirmation.hidden) return;
-    event.preventDefault();
-    event.stopPropagation();
-    closePreview();
+    if (confirmation.hidden) return;
+    if (event.key==='Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closePreview();
+    } else if (event.key==='Tab') {
+      const actions=[close,preview,favorite,send].filter(control=>!control.disabled);
+      const boundary=event.shiftKey ? actions[0] : actions.at(-1);
+      if (document.activeElement===boundary) {
+        event.preventDefault();
+        (event.shiftKey ? actions.at(-1) : actions[0]).focus();
+      }
+    }
   });
   character.addEventListener('change',render);
   search.addEventListener('input',render);

@@ -42,6 +42,11 @@ async function pickSticker(page,id,query,version) {
     await overlay.waitFor({state:'hidden'});
     assert.equal(await choice.evaluate(node=>node===document.activeElement),true);
     await choice.click();
+    assert.equal(await button(dialog,'スタンプの確認を閉じる').evaluate(node=>node===document.activeElement),true);
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await button(dialog,'スタンプを送信').evaluate(node=>node===document.activeElement),true);
+    await page.keyboard.press('Tab');
+    assert.equal(await button(dialog,'スタンプの確認を閉じる').evaluate(node=>node===document.activeElement),true);
     await button(dialog,'お気に入りに追加').click();
     await button(dialog,'お気に入りから外す').waitFor();
     await button(dialog,'スタンプの確認を閉じる').click();
