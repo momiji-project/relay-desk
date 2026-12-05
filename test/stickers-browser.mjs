@@ -55,7 +55,7 @@ async function pickSticker(page,id,query,version) {
     await assertRenderedSticker(preview.locator('.towa-sticker'),id,version,160);
   }
   if (screenshots && id==='red-panda:morning') {
-    await dialog.screenshot({path:screenshots+'/sticker-picker.png'});
+    await dialog.screenshot({path:screenshots+'/sticker-picker.png',animations:'disabled'});
   }
   await button(dialog,'スタンプを送信').click();
   await dialog.waitFor({state:'hidden'});

@@ -96,7 +96,8 @@
 .towa-sticker-choice:hover,.towa-sticker-choice[aria-pressed="true"] { background:#e9f0e5; border-color:#819879; }
 .towa-sticker-choice[aria-pressed="true"] { box-shadow:inset 0 0 0 1px #819879; }
 dialog:has(.towa-sticker-overlay:not([hidden])) { min-block-size:min(380px,calc(86dvh - env(safe-area-inset-top))); overflow:hidden; }
-.towa-sticker-overlay { position:absolute; inset:0; z-index:3; display:grid; align-items:safe center; justify-items:center; padding:12px; overflow:auto; overscroll-behavior:contain; background:#19261bd1; }
+dialog > :is(.dialog-header,header) button[inert] { opacity:0; }
+.towa-sticker-overlay { position:absolute; inset:0; z-index:3; display:grid; align-items:safe center; justify-items:center; padding:12px; overflow:auto; overscroll-behavior:contain; background:#19261b9e; }
 .towa-sticker-confirm { position:relative; display:grid; gap:9px; width:min(354px,100%); justify-items:center; padding:22px 12px 13px; border:1px solid #d4e0cf; border-radius:19px; background:#f8faf5; box-shadow:0 20px 56px #10221780; animation:towa-sticker-reveal 170ms ease-out both; }
 @keyframes towa-sticker-reveal { from { opacity:0; transform:translateY(7px) scale(.96); } }
 .towa-sticker-close { position:absolute; top:7px; right:7px; display:grid; place-items:center; width:36px; height:36px; border:0; border-radius:50%; color:#3c533c; background:#e9efe3; }
