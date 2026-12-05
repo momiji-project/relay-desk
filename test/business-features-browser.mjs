@@ -123,12 +123,12 @@ try {
   await button(dialog(member),'非公開で個別相談').click();
   await button(dialog(member),'個別チャットへ').click();
   await heading(member,'TowaNote 公式').waitFor();
+  await member.getByText(/引用 · .*example\.test/).waitFor();
+  await member.waitForFunction(()=>document.activeElement?.id==='composer-text');
   await header.locator('.conversation-title-line').getByText('DM',{exact:true}).waitFor();
   await button(header,'TowaNote 公式の公式プロフィール').click();
   await dialog(member).getByText(profileDescription,{exact:true}).waitFor();
   await button(dialog(member),'閉じる').click();
-  await member.getByText(/引用 · .*example\.test/).waitFor();
-  await member.waitForFunction(()=>document.activeElement?.id==='composer-text');
   await sendMember(member,'リンクの件を非公開で相談します');
   await member.getByRole('article').filter({hasText:'リンクの件を非公開で相談します'}).getByText(testerUrl,{exact:true}).waitFor();
 
