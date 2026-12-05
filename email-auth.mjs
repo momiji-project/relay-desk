@@ -56,7 +56,7 @@ export function createEmailAuth({settings = {}, demo = false} = {}) {
         method: 'POST',
         headers: {'Content-Type':'application/json', Accept:'application/json'},
         body: JSON.stringify(body),
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(providerTimeout)
       });
     } catch {

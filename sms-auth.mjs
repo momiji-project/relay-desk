@@ -104,7 +104,7 @@ export function createSmsAuth({store, settings = {}, baseUrl, demo = false, poll
           Accept: 'application/json'
         },
         body: new URLSearchParams(parameters),
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(providerTimeout)
       });
     } catch {

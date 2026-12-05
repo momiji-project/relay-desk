@@ -39,6 +39,18 @@ function isSameOrigin(request,url) {
   return ['GET','HEAD'].includes(request.method) || request.headers.get('origin') === url.origin;
 }
 
+async function consolePage(request,url,env) {
+  const isDemo=url.pathname.startsWith('/demo/');
+  if (isDemo && !env.DEMO_SIGNING_KEY) return localError(503,'公開体験版は準備中です。');
+  const assetRequest=isDemo
+    ? new Request(new URL(url.pathname.slice(5).replace(/\/$/,''),url),request)
+    : request;
+  const response=await env.ASSETS.fetch(assetRequest);
+  const headers=new Headers(response.headers);
+  headers.set('Cache-Control','no-cache');
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}
+
 export default { async fetch(request,env) {
   const url = new URL(request.url);
   if (env.BASE_URL && url.origin !== env.BASE_URL) {
@@ -49,10 +61,7 @@ export default { async fetch(request,env) {
     if (!env.DEMO_SIGNING_KEY) return localError(503,'公開体験版は準備中です。');
     return env.ASSETS.fetch(new Request(new URL('/',url),request));
   }
-  if (url.pathname === '/demo/manage' || url.pathname === '/demo/manage/') {
-    if (!env.DEMO_SIGNING_KEY) return localError(503,'公開体験版は準備中です。');
-    return env.ASSETS.fetch(new Request(new URL('/manage',url),request));
-  }
+  if (/^\/(?:demo\/)?(?:manage|owner)\/?$/.test(url.pathname)) return consolePage(request,url,env);
   const isDemo = url.pathname.startsWith('/demo/api/');
   if (!isDemo && !url.pathname.startsWith('/api/') && !url.pathname.startsWith('/auth/')) {
     return env.ASSETS.fetch(request);
@@ -62,6 +71,12 @@ export default { async fetch(request,env) {
     return env.RELAY_WORKSPACE.getByName('live').fetch(forward(request,url,'live'));
   }
   if (!env.DEMO_SIGNING_KEY) return localError(503,'公開体験版は準備中です。');
+  if (request.method==='POST' && url.pathname==='/demo/api/manage/demo') {
+    const credentials=await request.clone().json().catch(()=>null);
+    if (credentials?.username!=='admin' || credentials.password!=='0000') {
+      return localError(401,'ユーザー名またはパスワードを確認してください。');
+    }
+  }
   const access = await sandbox(request,env);
   if (!access) return localError(429,'現在体験アクセスが集中しています。少し時間をおいてお試しください。');
   url.pathname = url.pathname.slice('/demo'.length);

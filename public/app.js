@@ -1,5 +1,11 @@
 import { $, e, icon, button, iconButton, avatar, excerpt, formatDate, formatTime } from './ui.js';
+import { businessCard, memberBusinessMenu } from './business-ui.js';
+import { avatarImageSize, defaultAvatar, findAnimal, isCustomAvatar, otherAvatars, zodiacAvatars } from './avatars.js';
+import { findReaction, findSticker, legacyReactions, mascotReactions } from './stickers.js';
+import { reactionArt, stickerArt, stickerPicker } from './sticker-ui.js';
+import { attachmentAccept, canonicalAttachmentType, attachmentFormatMessage } from './attachment-formats.js';
 
+const narrowChat = matchMedia('(max-width: 960px)');
 const webDemo = /^\/demo\/?$/.test(location.pathname);
 const entryPath = webDemo ? '/demo' : '/';
 const inviteStorage = 'towanote-pending-invite';
@@ -9,15 +15,23 @@ if (/^[A-Za-z0-9_-]{32}$/.test(inviteParameter || '')) sessionStorage.setItem(in
 const state = {
   me:null, inbox:[], current:null, rows:[], pins:[], members:[], older:false, jump:false,
   modes:new Map(), sending:new Set(), generation:0, stream:null, timer:null, session:null,
-  uploads:new Map(), mentions:new Map(), detailTab:'about', mediaTab:'links',
-  library:new Map(), note:new Map(), tasks:new Map(), articles:new Map(), installPrompt:null
+  uploads:new Map(), mentions:new Map(), privateQuotes:new Map(), detailTab:'about', mediaTab:'links',
+  library:new Map(), note:new Map(), tasks:new Map(), articles:new Map(), installPrompt:null, detailsOpen:false
 };
 const currentRoom = () => state.inbox.find(room => room.id === state.current);
-const emojiOptions = ['👍','✅','👏','👀','🎉'];
-const avatarOptions = [
-  ['sun','太陽'],['leaf','葉っぱ'],['wave','波'],['plum','花'],
-  ['sky','空'],['rose','ローズ'],['amber','琥珀'],['slate','スレート']
+const themes = [
+  {id:'slate', name:'ブルーグレー', description:'すっきりした青みのあるグレー', chrome:'#f7f9fc'},
+  {id:'sage', name:'セージ', description:'やわらかな緑と落ち着いた白', chrome:'#f4f8f5'},
+  {id:'sand', name:'サンド', description:'ノートの紙に近い、あたたかな色', chrome:'#fbf8f1'}
 ];
+const themeKey = 'towanote-appearance';
+let activeTheme = themes.find(theme => theme.id === localStorage.getItem(themeKey)) || themes[0];
+function applyTheme(theme) {
+  activeTheme = theme;
+  document.body.dataset.theme = theme.id;
+  document.querySelector('meta[name="theme-color"]').content = theme.chrome;
+}
+applyTheme(activeTheme);
 let toastTimeout;
 let refreshTimer;
 let refreshBusy = false;
@@ -40,8 +54,10 @@ async function api(path, method='GET', body) {
 const apiPath = path => (webDemo ? '/demo' : '')+path;
 const attachmentUrl = id => apiPath('/api/attachments/'+encodeURIComponent(id));
 async function uploadFile(room,file) {
+  const type=canonicalAttachmentType(file.name,file.type);
+  if(!type) throw new Error(attachmentFormatMessage);
   const res = await fetch(apiPath('/api/rooms/'+room+'/uploads'),{
-    method:'POST',headers:{'Content-Type':file.type || 'application/octet-stream','X-File-Name':encodeURIComponent(file.name)},body:file
+    method:'POST',headers:{'Content-Type':type,'X-File-Name':encodeURIComponent(file.name)},body:file
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'ファイルをアップロードできませんでした。');
@@ -81,13 +97,13 @@ function rememberDraft(room,value) {
   else sessionStorage.removeItem(key);
 }
 function readDraft(room) { return sessionStorage.getItem(draftKey(room)) || ''; }
-function pendingKey(room) { return 'relay-send:'+state.me.id+':'+room; }
+function pendingKey(room,stickerId) { return 'relay-send:'+state.me.id+':'+room+(stickerId?':sticker':''); }
 function pendingSend(room,payload) {
-  const key = pendingKey(room);
+  const key = pendingKey(room,payload.stickerId);
   const cached = sessionStorage.getItem(key);
   if (cached) {
     const previous = JSON.parse(cached);
-    const comparable=({body,reply,attachments=[],mentions=[]})=>JSON.stringify({body,reply,attachments,mentions});
+    const comparable=({body,stickerId,reply,quote,attachments=[],mentions=[]})=>JSON.stringify({body,stickerId,reply,quote,attachments,mentions});
     if (comparable(previous) === comparable(payload)) return previous.request;
   }
   const request = crypto.randomUUID();
@@ -99,30 +115,47 @@ function initialConversation() {
   return state.inbox.find(r=>r.id===stored)?.id || state.inbox.find(r=>r.kind==='room')?.id || state.inbox[0]?.id;
 }
 function setNavOpen(open) {
-  $('desk').classList.toggle('nav-open',open);
-  $('desk').classList.toggle('nav-collapsed',!open && !matchMedia('(max-width: 720px)').matches);
+  if (open && narrowChat.matches && state.detailsOpen) setDetailsOpen(false);
+  $('desk').classList.toggle('nav-open',open && narrowChat.matches);
+  $('desk').classList.toggle('nav-collapsed',!open && !narrowChat.matches);
   $('show-nav').setAttribute('aria-expanded',String(open));
-  if (!matchMedia('(max-width: 720px)').matches) localStorage.setItem('relay-nav-open',open?'1':'0');
+  if (!narrowChat.matches) localStorage.setItem('relay-nav-open',open?'1':'0');
+}
+function syncDetailsVisibility() {
+  const shown = state.detailsOpen && Boolean(currentRoom());
+  $('desk').classList.toggle('details-collapsed',!shown);
+  $('details').hidden = !shown;
+  const trigger = document.querySelector('.detail-trigger');
+  if (trigger) trigger.setAttribute('aria-expanded',String(shown));
 }
 function setDetailsOpen(open) {
-  $('desk').classList.toggle('details-collapsed',!open);
-  const trigger = document.querySelector('.detail-trigger');
-  if (trigger) trigger.setAttribute('aria-expanded',String(open));
-  localStorage.setItem('relay-details-open',open?'1':'0');
+  if (open && narrowChat.matches) setNavOpen(false);
+  state.detailsOpen = open;
+  syncDetailsVisibility();
+  if (open) {
+    renderDetails();
+    revalidateSharedLinks();
+  }
+}
+function closeDetails() {
+  setDetailsOpen(false);
+  document.querySelector('.detail-trigger')?.focus();
 }
 
 const loginPhrase = value => e('span',{class:'login-phrase','data-qc-phrase':''},value);
 
-function emailLogin(workspaceCode) {
+function emailPasswordLogin(workspaceCode, supplementary = false) {
   const email = e('input',{id:'login-email',name:'email',type:'email',autocomplete:'username',maxlength:254,required:true});
   const password = e('input',{id:'login-password',name:'password',type:'password',autocomplete:'current-password',maxlength:1024,required:true});
   const errorMessage = e('p',{class:'form-error email-login-error',role:'alert',hidden:true});
   const submit = e('button',{type:'submit',class:'button primary'},'ログイン');
-  const open = location.hash === '#email-login';
-  const fields = e('form',{id:'email-login',class:'email-login-fields',method:'post',hidden:!open,'aria-label':'メールでログイン'},
+  const fieldsId = supplementary ? 'email-password-login' : 'email-login';
+  const open = location.hash === '#'+fieldsId;
+  const fields = e('form',{id:fieldsId,class:'email-login-fields',method:'post',hidden:!open,'aria-label':'パスワードでログイン'},
     e('label',{for:email.id},'メールアドレス'),email,
     e('label',{for:password.id},'パスワード'),password,errorMessage,submit);
-  const link = e('a',{href:'#email-login',class:'email-login-link','aria-controls':fields.id,'aria-expanded':String(open)},'メールでログインはこちら');
+  const link = e('a',{href:'#'+fieldsId,class:'email-login-link','aria-controls':fields.id,'aria-expanded':String(open)},
+    supplementary ? 'パスワードでログイン' : 'メールでログインはこちら');
   link.addEventListener('click',event => {
     event.preventDefault();
     fields.hidden = false;
@@ -148,6 +181,84 @@ function emailLogin(workspaceCode) {
       }
       password.select();
       submit.disabled = false;
+    }
+  });
+  return e('div',{class:'email-login'},link,fields);
+}
+
+function emailCodeLogin(workspaceCode, passwordAvailable) {
+  const email = e('input',{id:'login-code-email',type:'email',autocomplete:'email',maxlength:254,required:true});
+  const otp = e('input',{id:'login-email-code',type:'text',inputmode:'numeric',autocomplete:'one-time-code',
+    pattern:'[0-9]{6}',maxlength:6,required:true});
+  const send = e('button',{type:'submit',class:'button primary'},'確認コードを送る');
+  const verify = e('button',{type:'submit',class:'button primary'},'ログイン');
+  const resend = e('button',{type:'button',class:'button'},'コードを再送する');
+  const change = e('button',{type:'button',class:'button'},'メールアドレスを変更');
+  const status = e('p',{class:'form-copy',role:'status',hidden:true});
+  const message = e('p',{class:'form-error email-login-error',role:'alert',hidden:true});
+  const requestForm = e('form',{class:'email-login-fields',method:'post','aria-label':'ログイン用確認コードを送信'},
+    e('label',{for:email.id},'メールアドレス'),email,send);
+  const verifyForm = e('form',{class:'email-login-fields',method:'post',hidden:true,'aria-label':'確認コードでログイン'},
+    e('label',{for:otp.id},'確認コード（6桁）'),otp,verify,
+    e('div',{class:'form-actions'},resend,change));
+  const open = location.hash === '#email-login' || (passwordAvailable && location.hash === '#email-password-login');
+  const fields = e('div',{id:'email-login',class:'email-login-fields',hidden:!open},
+    e('p',{class:'form-copy'},'メールアドレスはログインの確認に使います。'),
+    status,requestForm,verifyForm,message,passwordAvailable ? emailPasswordLogin(workspaceCode,true) : null);
+  const link = e('a',{href:'#email-login',class:'email-login-link','aria-controls':fields.id,
+    'aria-expanded':String(open)},'メールでログインはこちら');
+  let challenge;
+
+  link.addEventListener('click',event => {
+    event.preventDefault();
+    fields.hidden = false;
+    link.setAttribute('aria-expanded','true');
+    history.replaceState(null,'',link.hash);
+    (challenge ? otp : email).focus();
+  });
+
+  function lock(busy) {
+    for (const control of [send,verify,resend,change,email,otp]) control.disabled = busy;
+  }
+  async function requestCode() {
+    lock(true);
+    message.hidden = true;
+    try {
+      const result = await api('/api/auth/email/start','POST',{email:email.value,code:workspaceCode?.value});
+      challenge = result.challenge;
+      status.textContent = email.value.trim()+' に確認コードを送りました。';
+      status.hidden = false;
+      requestForm.hidden = true;
+      verifyForm.hidden = false;
+      otp.value = '';
+    } catch (error) {
+      message.textContent = error.message;
+      message.hidden = false;
+    } finally {
+      lock(false);
+      (challenge ? otp : email).focus();
+    }
+  }
+  requestForm.addEventListener('submit',event => {event.preventDefault();void requestCode();});
+  resend.addEventListener('click',() => {void requestCode();});
+  change.addEventListener('click',() => {
+    challenge = undefined;
+    status.hidden = message.hidden = verifyForm.hidden = true;
+    requestForm.hidden = false;
+    email.focus();
+  });
+  verifyForm.addEventListener('submit',async event => {
+    event.preventDefault();
+    lock(true);
+    message.hidden = true;
+    try {
+      await api('/api/auth/email/confirm','POST',{challenge,code:otp.value,workspaceCode:workspaceCode?.value});
+      location.replace(entryPath);
+    } catch (error) {
+      message.textContent = error.message;
+      message.hidden = false;
+      lock(false);
+      otp.select();
     }
   });
   return e('div',{class:'email-login'},link,fields);
@@ -270,7 +381,8 @@ function loginView(session, problem) {
       smsError,phoneStep,codeStep));
   }
 
-  if (session.emailAvailable === true) form.append(emailLogin(code));
+  if (session.emailAvailable === true) form.append(session.emailCodeAvailable ?
+    emailCodeLogin(code,session.emailPasswordAvailable) : emailPasswordLogin(code));
   if (!configuredProviders.length && !session.emailAvailable && !session.smsAvailable && !session.demo) {
     form.append(e('p',{class:'empty-note auth-unavailable',role:'status'},'ログインは準備中です。'));
   }
@@ -288,13 +400,15 @@ function loginView(session, problem) {
       e('p',{},webDemo?'このブラウザ専用のサンプル会話です。セッションは1時間で終了します。':
         '別のブラウザやシークレットウィンドウで別の人を選ぶと、リアルタイムの会話を試せます。'),local));
   }
+  const install = button(appleDesktopInstallMenu()?'Dockに追加':'ホーム画面に追加',installDialog,{id:'login-install',class:'email-login-link'});
+  install.hidden = !guestInstallAvailable();
   $('login').replaceChildren(
     e('main',{class:'login-main'},e('div',{class:'login-card'},
       e('h1',{},session.demo?'TowaNoteを体験':'TowaNoteにログイン'),
       !session.demo&&e('p',{class:'login-description'},loginPhrase('初回ログイン後に'),loginPhrase('プロフィールを設定できます。')),
       form,!session.demo&&security,
       e('p',{class:'legal-links'},e('a',{href:'/terms'},'利用ルール'),
-        e('a',{href:'/privacy'},'プライバシーポリシー')))),
+        e('a',{href:'/privacy'},'プライバシーポリシー'),install))),
     e('section',{class:'login-intro'},
       e('a',{class:'login-brand',href:entryPath,'aria-label':'TowaNote トップ'},
         e('img',{class:'login-brand-icon',src:'/icons/icon-512.png',alt:'',width:'56',height:'56'}),
@@ -308,26 +422,111 @@ function loginView(session, problem) {
   );
 }
 
-function avatarPicker(profile, onChange) {
-  const host = e('div',{class:'avatar-picker',role:'radiogroup','aria-label':'アバター'});
-  for (const [index,[id,label]] of avatarOptions.entries()) {
-    const selected = profile.avatar === id || (!profile.avatar && index===0);
-    const pick = button('',() => {
-      profile.avatar = id;
-      for (const item of host.children) item.setAttribute('aria-checked','false');
-      pick.setAttribute('aria-checked','true');
-      onChange?.(profile);
-    },{class:'avatar-choice avatar-'+id+(selected?' selected':''),role:'radio','aria-checked':String(selected),'aria-label':label+'のアバター'});
-    pick.append(avatar({name:label,avatar:id,color:index%6},'small',true));
-    host.append(pick);
+async function prepareAvatarImage(file) {
+  const original = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = avatarImageSize;
+    const side = Math.min(original.width,original.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(original,(original.width-side)/2,(original.height-side)/2,side,side,0,0,avatarImageSize,avatarImageSize);
+    return canvas.toDataURL('image/png').slice('data:image/png;base64,'.length);
+  } finally {
+    original.close();
   }
-  return host;
+}
+
+function avatarPicker(profile, onChange) {
+  const current = e('span',{class:'avatar-current'});
+  const feedback = e('p',{class:'avatar-feedback',role:'status',hidden:true});
+  const updateChoice = () => {
+    current.textContent = profile.avatarImage || isCustomAvatar(profile.avatar) ?
+      'アップロード画像' : findAnimal(profile.avatar)?.label || '';
+  };
+  const field = e('fieldset',{class:'avatar-field'},e('legend',{},'アバター'));
+  updateChoice();
+  const trigger = button('アバターを選ぶ',() => {
+    const dialog = $('avatar-dialog');
+    const body = $('avatar-dialog-body');
+    const selected = profile.avatarImage ? undefined : findAnimal(profile.avatar)?.id;
+    const group = (title, animals) => e('section',{class:'avatar-group'},e('h3',{},title),
+      e('div',{class:'avatar-picker'},...animals.map(({id,label}) => {
+        const pick = button(label,() => {
+          profile.avatar = id;
+          delete profile.avatarImage;
+          feedback.hidden = true;
+          updateChoice();
+          onChange?.(profile);
+          dialog.close();
+        },{class:'avatar-choice','aria-pressed':String(id===selected)});
+        pick.prepend(avatar({name:label,avatar:id},'large',true));
+        return pick;
+      })));
+    body.replaceChildren(group('十二支',zodiacAvatars),group('ほかの動物',otherAvatars));
+    dialog.addEventListener('close',() => { body.replaceChildren(); trigger.focus(); },{once:true});
+    dialog.showModal();
+  },{class:'button avatar-trigger',icon:'image','aria-haspopup':'dialog','aria-controls':'avatar-dialog'});
+  const fileInput = e('input',{type:'file',accept:'image/png,image/jpeg,image/webp',hidden:true});
+  const upload = button('画像をアップロード',() => fileInput.click(),{class:'button avatar-trigger',icon:'upload'});
+  fileInput.addEventListener('change',async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    feedback.hidden = false;
+    if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      feedback.textContent = 'JPEG、PNG、WebPの画像を10MB以内で選んでください。';
+      return;
+    }
+    field.disabled = true;
+    feedback.textContent = '画像を読み込んでいます…';
+    try {
+      profile.avatarImage = await prepareAvatarImage(file);
+      updateChoice();
+      onChange(profile);
+      feedback.hidden = true;
+    } catch {
+      feedback.textContent = '画像を読み込めませんでした。別の画像を選んでください。';
+    } finally {
+      field.disabled = false;
+    }
+  });
+  field.append(e('div',{class:'avatar-control'},trigger,upload,current,fileInput),
+    e('p',{class:'avatar-feedback'},'JPEG、PNG、WebP（10MBまで）。画像の中央を正方形に切り抜きます。'),feedback);
+  return field;
+}
+
+function guardNicknameComposition(field, form) {
+  let composing = false;
+  let confirming = false;
+  let confirmationTimer;
+  const delaySubmission = () => {
+    confirming = true;
+    clearTimeout(confirmationTimer);
+    confirmationTimer = setTimeout(() => { confirming = false; }, 0);
+  };
+  field.addEventListener('compositionstart', () => { composing = true; });
+  field.addEventListener('compositionend', () => {
+    composing = false;
+    delaySubmission();
+  });
+  field.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (composing || event.isComposing || event.keyCode === 229)) {
+      delaySubmission();
+    }
+  });
+  form.addEventListener('submit', event => {
+    // Let the IME finish its own key action without submitting the nickname.
+    if (composing || confirming) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, {capture:true});
 }
 
 function nicknameOnboarding() {
   return new Promise(resolve => {
     const dialog = $('onboarding');
-    const profile = {name:state.me.name === 'メンバー' ? '' : state.me.name,color:state.me.color || 0,avatar:state.me.avatar || 'leaf'};
+    const profile = {name:state.me.name === 'メンバー' ? '' : state.me.name,color:state.me.color || 0,avatar:state.me.avatar || defaultAvatar};
     const name = e('input',{id:'nickname',maxlength:40,required:true,autocomplete:'nickname',placeholder:'例：あき、れいな'});
     name.value = profile.name;
     const preview = e('div',{class:'onboarding-preview'},avatar(profile,'large'),e('div',{},e('b',{},profile.name || 'ニックネーム'),e('small',{},'ほかのメンバーにはこのように見えます')));
@@ -336,24 +535,27 @@ function nicknameOnboarding() {
       preview.replaceChildren(avatar(profile,'large'),e('div',{},e('b',{},profile.name || 'ニックネーム'),e('small',{},'ほかのメンバーにはこのように見えます')));
     };
     name.addEventListener('input',updatePreview);
+    const avatarField = avatarPicker(profile,updatePreview);
     const submit = e('button',{class:'button primary wide',type:'submit'},'この名前ではじめる');
     const form = e('form',{class:'onboarding-card'},
       e('div',{class:'onboarding-mark'},e('span',{class:'brand-mark','aria-hidden':'true'})),
       e('p',{class:'eyebrow'},'WELCOME'),e('h1',{id:'onboarding-title'},'ここで呼ばれる名前を決めましょう'),
       e('p',{class:'form-copy'},'サインイン情報とは別に、コミュニティで表示するニックネームとアバターを選べます。'),
       preview,e('label',{for:'nickname'},'ニックネーム'),name,e('span',{class:'field-hint'},'本名でなくても大丈夫です。あとから変更できます。'),
-      e('fieldset',{class:'avatar-field'},e('legend',{},'アバター'),avatarPicker(profile,updatePreview)),submit);
+      avatarField,submit);
+    guardNicknameComposition(name, form);
     form.addEventListener('submit',call(async event => {
       event.preventDefault();
+      if (avatarField.disabled) return;
       const nickname = name.value.trim();
       if (!nickname) { name.focus(); return; }
-      submit.disabled = true;
+      submit.disabled = avatarField.disabled = true;
       try {
-        const result = await api('/api/profile','PATCH',{name:nickname,avatar:profile.avatar,shareReads:!!state.me.shareReads});
-        Object.assign(state.me,profile,result);
+        const result = await api('/api/profile','PATCH',{name:nickname,avatar:profile.avatar,avatarImage:profile.avatarImage});
+        Object.assign(state.me,result);
         dialog.close();
         resolve();
-      } finally { submit.disabled = false; }
+      } finally { submit.disabled = avatarField.disabled = false; }
     }));
     dialog.addEventListener('cancel',event => event.preventDefault(),{once:true});
     $('onboarding-body').replaceChildren(form);
@@ -381,19 +583,22 @@ function renderNav() {
 }
 function renderHeader() {
   const room = currentRoom();
+  $('conversation').dataset.conversationKind = room?.kind || 'empty';
+  syncDetailsVisibility();
   if (!room) {
     $('conversation-head').replaceChildren(e('div',{class:'conversation-titles'},e('h1',{},'会話')));
     return;
   }
-  const description = room.kind==='room' ? (room.description || '参加メンバーが会話できるルーム') :
-    room.official ? '選んだ運営アカウントの担当者が対応します。' : 'あなたと '+room.title+' さんの会話';
-  const buttons = e('div',{class:'header-actions'},
-    iconButton(room.favorite?'お気に入りを解除':'お気に入りに追加','star',call(() => preferences({favorite:!room.favorite})),{'aria-pressed':!!room.favorite+'',class:'icon outlined'}),
-    iconButton(room.muted?'通知ミュートを解除':'通知をミュート',room.muted?'mute':'bell',call(() => preferences({muted:!room.muted})),{'aria-pressed':!!room.muted+'',class:'icon outlined'}),
-    iconButton('会話サイドパネルを開閉','panel',() => setDetailsOpen($('desk').classList.contains('details-collapsed')),
-      {class:'icon outlined detail-trigger','aria-controls':'details','aria-expanded':String(!$('desk').classList.contains('details-collapsed'))}));
+  const kind = room.kind==='room' ? 'グループチャット' : room.official ? '運営への問い合わせ' : '1対1チャット';
+  const trigger = document.querySelector('.detail-trigger') || iconButton('会話の詳細','info',() => {
+    setDetailsOpen(!state.detailsOpen);
+    if (state.detailsOpen) $('details').querySelector('.detail-close')?.focus();
+  },{class:'icon outlined detail-trigger','aria-controls':'details','aria-expanded':String(state.detailsOpen)});
+  const wasFocused = document.activeElement===trigger;
   $('conversation-head').replaceChildren(headingSymbol(room,true),
-    e('div',{class:'conversation-titles'},e('span',{class:'conversation-kind'},room.kind==='room'?'グループチャット':room.official?'運営への問い合わせ':'ダイレクトメッセージ'),e('h1',{},room.title),e('p',{},description)),buttons);
+    e('div',{class:'conversation-titles'},e('h1',{},room.title),e('p',{class:'conversation-kind'},kind)),
+    e('div',{class:'header-actions'},trigger));
+  if (wasFocused) trigger.focus();
 }
 
 function renderAnnouncement() {
@@ -421,6 +626,7 @@ function detailTabs() {
   const select = id => {
     state.detailTab = id;
     renderDetails();
+    if (id==='shared') revalidateSharedLinks();
     if (id==='tasks' && state.tasks.get(state.current)?.items) void loadTasks(state.current);
   };
   const host=e('div',{class:'detail-tabs',role:'tablist','aria-label':'会話の情報'},...tabs.map(([id,label,svg]) =>
@@ -468,16 +674,38 @@ function detailsAbout(room) {
       await api('/api/rooms/'+room.id+'/leave','POST'); await updateInbox(); await selectRoom(initialConversation());
     });
   },{class:'text-button subtle-action'}) : null;
+  const tools = e('div',{class:'member-room-tools'},
+    button(room.favorite?'お気に入りを解除':'お気に入りに追加',call(() => preferences({favorite:!room.favorite})),
+      {icon:'star','aria-pressed':String(!!room.favorite)}),
+    button(room.muted?'通知ミュートを解除':'通知をミュート',call(() => preferences({muted:!room.muted})),
+      {icon:room.muted?'mute':'bell','aria-pressed':String(!!room.muted)}));
   return e('div',{class:'details-pane',role:'tabpanel'},
-    e('div',{class:'details-main'},e('span',{class:'room-kind',icon:room.kind==='room'?'hash':'lock'},type),e('h3',{},room.title),e('p',{},description)),invite,pinPanel,memberPanel,leave);
+    e('div',{class:'details-main'},e('span',{class:'room-kind',icon:room.kind==='room'?'hash':'lock'},type),e('h3',{},room.title),e('p',{},description)),invite,tools,pinPanel,memberPanel,leave);
 }
 function libraryKey(room,kind) { return room+':'+kind; }
+function revalidateSharedLinks() {
+  if (state.current && state.detailsOpen && state.detailTab==='shared' && state.mediaTab==='links' &&
+      state.library.has(libraryKey(state.current,'links'))) void loadLibrary(state.current,'links');
+}
+function articleThumbnail(item,room) {
+  const frame=e('span',{class:'article-thumbnail','aria-hidden':'true'},e('span',{icon:'link'}));
+  const imagePath=item.image ? '/api/business/assets/'+encodeURIComponent(item.image) : item.preview ?
+    '/api/rooms/'+encodeURIComponent(room)+'/link-thumbnail/'+item.mid+'?index='+item.index : '';
+  if (imagePath) {
+    const image=e('img',{src:apiPath(imagePath),alt:'',loading:'lazy'});
+    image.addEventListener('error',()=>image.remove(),{once:true});
+    frame.append(image);
+  }
+  return frame;
+}
 function libraryItem(item,kind) {
   if (kind==='links') {
     let host = '';
     try { host = new URL(item.url).hostname; } catch {}
-    return e('a',{class:'library-item link-item',href:item.url,target:'_blank',rel:'noreferrer'},e('span',{class:'library-icon',icon:'link'}),
-      e('span',{class:'library-copy'},e('b',{},excerpt(item.url,68)),e('small',{},host+' · '+formatDate(item.at))),e('span',{icon:'external'}));
+    return e('a',{class:'library-item link-item',href:item.url,target:'_blank',rel:'noopener noreferrer'},
+      articleThumbnail(item,state.current),
+      e('span',{class:'library-copy'},e('b',{},excerpt(item.title || item.url,68)),
+        e('small',{},host+' · '+formatDate(item.at))),e('span',{icon:'external'}));
   }
   const image = kind==='images' || item.type?.startsWith('image/');
   const video = kind==='videos' || item.type?.startsWith('video/');
@@ -493,27 +721,38 @@ function detailsShared(room) {
   let nodes;
   if (attachmentKind && !state.session?.attachmentsEnabled) nodes=[e('div',{class:'empty-panel'},e('span',{icon:'paperclip'}),e('b',{},'添付の接続準備中'),e('p',{},'メッセージとリンクは通常どおり利用できます。'))];
   else if (record?.error) nodes=[e('div',{class:'empty-panel'},e('b',{},'共有履歴を読み込めませんでした'),button('もう一度試す',call(()=>loadLibrary(room.id,state.mediaTab)),{class:'button'}))];
-  else if (!record || record.loading) nodes=[empty('共有履歴を読み込んでいます…')];
+  else if (!record || (record.loading && !record.items.length)) nodes=[empty('共有履歴を読み込んでいます…')];
   else if (!record.items.length) nodes=[empty(state.mediaTab==='links'?'共有されたリンクはまだありません。':'共有された項目はまだありません。')];
   else nodes=record.items.map(item=>libraryItem(item,state.mediaTab));
   const list = e('div',{class:'library-list','aria-live':'polite'},...nodes);
   if (record?.next) list.append(button('さらに読み込む',call(() => loadLibrary(room.id,state.mediaTab,record.next)),{class:'button library-more'}));
   queueMicrotask(() => { if (!record && (!attachmentKind || state.session?.attachmentsEnabled)) void loadLibrary(room.id,state.mediaTab); });
+  const select=id=>{
+    state.mediaTab=id;
+    renderDetails();
+    if (id==='links') revalidateSharedLinks();
+  };
   const tabs=e('div',{class:'media-tabs',role:'tablist','aria-label':'共有履歴'},...kinds.map(([id,label,svg]) =>
-    button(label,() => { state.mediaTab=id; renderDetails(); },{icon:svg,class:'media-tab'+(state.mediaTab===id?' active':''),role:'tab','data-tab':id,tabindex:state.mediaTab===id?'0':'-1','aria-selected':String(state.mediaTab===id)})));
-  bindTabKeys(tabs,kinds.map(item=>item[0]),id=>{state.mediaTab=id;renderDetails();});
+    button(label,() => select(id),{icon:svg,class:'media-tab'+(state.mediaTab===id?' active':''),role:'tab','data-tab':id,tabindex:state.mediaTab===id?'0':'-1','aria-selected':String(state.mediaTab===id)})));
+  bindTabKeys(tabs,kinds.map(item=>item[0]),select);
   return e('div',{class:'details-pane',role:'tabpanel'},tabs,list);
 }
 async function loadLibrary(room,kind,before) {
   const key = libraryKey(room,kind);
   const previous = state.library.get(key) || {items:[]};
-  state.library.set(key,{...previous,loading:true,error:null}); renderDetails();
-  try {
-    const data = await api('/api/rooms/'+room+'/library?kind='+kind+(before?'&before='+encodeURIComponent(before):''));
-    if (room!==state.current) return;
-    state.library.set(key,{items:before?[...previous.items,...data.items]:data.items,next:data.next,loading:false});
-  } catch (error) { state.library.set(key,{...previous,loading:false,error:error.message}); }
+  if (previous.loading) return;
+  const pending={...previous,loading:true,error:null};
+  state.library.set(key,pending);
   renderDetails();
+  try {
+    const path=kind==='links'?'/link-list?':'/library?kind='+kind+'&';
+    const data = await api('/api/rooms/'+room+path+(before?'before='+encodeURIComponent(before):''));
+    if (state.library.get(key)!==pending) return;
+    state.library.set(key,{items:before?[...previous.items,...data.items]:data.items,next:data.next,loading:false});
+  } catch (error) {
+    if (state.library.get(key)===pending) state.library.set(key,{...previous,loading:false,error:error.message});
+  }
+  if (room===state.current && state.detailTab==='shared' && state.mediaTab===kind) renderDetails();
 }
 function detailsNote(room) {
   const record = state.note.get(room.id);
@@ -617,7 +856,10 @@ function detailsArticles(room) {
     form.addEventListener('submit',call(async event=>{event.preventDefault();const {article}=await api('/api/rooms/'+room.id+'/articles','POST',{title:title.value.trim(),url:url.value.trim()});record.items.push(article);renderDetails();toast('作品案内を追加しました。');}));
     list.append(form);
   }
-  return e('div',{class:'details-pane',role:'tabpanel'},e('p',{class:'pane-intro'},'外部の作品ページを案内します。購入や決済はリンク先のサービスで行われ、この体験版では決済されません。'),list);
+  const intro=state.session?.demo
+    ? '作品ページへ進む流れを試せます。サンプルでは購入や購読登録は行われません。'
+    : 'クリエイターが登録した作品の一覧です。購入や決済はリンク先のサービスで行います。';
+  return e('div',{class:'details-pane',role:'tabpanel'},e('p',{class:'pane-intro'},intro),list);
 }
 async function loadArticles(room) {
   try { state.articles.set(room,await api('/api/rooms/'+room+'/articles')); }
@@ -626,9 +868,15 @@ async function loadArticles(room) {
 }
 function renderDetails() {
   const room=currentRoom();
-  if (!room) { $('details').replaceChildren(); return; }
+  if (!room || !state.detailsOpen) return;
   const body=state.detailTab==='shared'?detailsShared(room):state.detailTab==='articles'?detailsArticles(room):state.detailTab==='note'?detailsNote(room):state.detailTab==='tasks'?detailsTasks(room):detailsAbout(room);
-  $('details').replaceChildren(e('div',{class:'details-title'},e('h2',{},'ルームの情報'),iconButton('サイドパネルを閉じる','x',()=>setDetailsOpen(false),{class:'icon detail-close'})),detailTabs(),body);
+  const details=$('details');
+  const active=document.activeElement;
+  const tab=details.contains(active) && active.getAttribute('role')==='tab' ? active.dataset.tab : '';
+  const media=!!tab && active.classList.contains('media-tab');
+  details.replaceChildren(e('div',{class:'details-title'},e('h2',{},room.kind==='dm'?'会話の詳細':'ルームの情報'),iconButton('サイドパネルを閉じる','x',closeDetails,{class:'icon detail-close'})),detailTabs(),body);
+  if (tab) [...details.querySelectorAll(media?'.media-tab':'.detail-tab')]
+    .find(item=>item.dataset.tab===tab)?.focus({preventScroll:true});
 }
 
 function showMessageList(title, rows) {
@@ -688,13 +936,18 @@ async function startDirect(peer) {
 }
 function searchDialog() {
   const search = e('input',{type:'search',placeholder:'会話内のキーワードを入力','aria-label':'検索キーワード',maxlength:120});
+  const room=currentRoom();
+  const local=e('input',{type:'checkbox',checked:!!room});
+  const scope=room?e('label',{class:'search-scope'},local,'この会話だけを検索'):null;
   const output = e('div',{},empty('参加中のルームとダイレクトメッセージを検索します。'));
   let pending;
   let request = 0;
   const perform = async () => {
     const sequence = ++request;
     const query = search.value.trim();
-    const rows = query ? await api('/api/search?q='+encodeURIComponent(query)) : [];
+    const params=new URLSearchParams({q:query});
+    if (room && local.checked) params.set('room',room.id);
+    const rows = query ? await api('/api/search?'+params) : [];
     if (sequence===request) output.replaceChildren(query ? resultList(rows) : empty('検索語を入力してください。'));
   };
   search.addEventListener('input',() => {
@@ -705,7 +958,8 @@ function searchDialog() {
   search.addEventListener('keydown',event => {
     if (event.key==='Enter' && !event.isComposing) { event.preventDefault(); clearTimeout(pending); void call(perform)(); }
   });
-  openDialog('メッセージを検索',search,output);
+  local.addEventListener('change',call(perform));
+  openDialog('メッセージを検索',search,scope,output);
 }
 function createRoomDialog() {
   const title = e('input',{id:'room-name',maxlength:40,required:true,placeholder:'例：プロジェクト運営'});
@@ -841,37 +1095,64 @@ function confirmDialog(title,body,action,work) {
   let confirm;
   confirm = button(action,call(async () => {
     confirm.disabled = true;
-    try { await work(); closeDialog(); }
+    try { await work(); if (confirm.isConnected) closeDialog(); }
     finally { confirm.disabled = false; }
   }),{class:'button danger'});
   openDialog(title,e('p',{class:'form-copy'},body),
     e('div',{class:'form-actions'},button('キャンセル',closeDialog),confirm));
 }
 async function accountDialog() {
-  openDialog('プロフィールと設定',empty('設定を読み込んでいます…'));
+  const loading=empty('設定を読み込んでいます…');
+  openDialog('プロフィールと設定',loading);
   const [profile,contact,notifications] = await Promise.all([
     api('/api/profile').catch(() => ({...state.me})),
     api('/api/contact').catch(() => ({email:'',verified:false,outage:false,updates:false,deliveryAvailable:false})),
     api('/api/notifications').catch(() => ({mode:'off',push:{available:false},email:{available:false,verified:false}}))
   ]);
-  if (!$('dialog').open) return;
+  if (!$('dialog').open || !loading.isConnected) return;
   const draft={...profile};
   const name=e('input',{id:'profile-name',maxlength:40,required:true,autocomplete:'nickname'}); name.value=profile.name || '';
   const preview=e('div',{class:'profile-preview'},avatar(draft,'large'),e('div',{},e('b',{},draft.name),e('small',{},'コミュニティで表示されるプロフィール')));
   const redraw=()=>preview.replaceChildren(avatar(draft,'large'),e('div',{},e('b',{},name.value.trim()||'ニックネーム'),e('small',{},'コミュニティで表示されるプロフィール')));
   name.addEventListener('input',redraw);
   const reads=e('input',{type:'checkbox'}); reads.checked=!!profile.shareReads;
+  const groupReadNames=e('input',{type:'checkbox'});
+  groupReadNames.checked=reads.checked && !!profile.shareGroupReadNames;
+  groupReadNames.disabled=!reads.checked;
+  reads.addEventListener('change',()=>{
+    groupReadNames.disabled=!reads.checked;
+    if (!reads.checked) groupReadNames.checked=false;
+  });
+  const avatarField = avatarPicker(draft,redraw);
   const profileSubmit=e('button',{class:'button primary',type:'submit'},'プロフィールを保存');
   const profileForm=e('form',{class:'settings-section stack'},e('div',{class:'settings-heading'},e('span',{class:'settings-icon',icon:'user'}),e('div',{},e('h3',{},'プロフィール'),e('p',{},'サインイン情報とは別に、ここで見せる姿を選べます。'))),
-    preview,e('label',{for:'profile-name'},'ニックネーム'),name,e('fieldset',{class:'avatar-field'},e('legend',{},'アバター'),avatarPicker(draft,redraw)),
-    e('label',{class:'switch-row'},reads,e('span',{},e('b',{},'既読を共有する'),e('small',{},'相手も同意している場合だけ、プライバシーに配慮した既読情報が表示されます。'))),
+    preview,e('label',{for:'profile-name'},'ニックネーム'),name,avatarField,
+    e('label',{class:'switch-row'},reads,e('span',{},e('b',{},'既読を共有する'),
+      e('small',{},'一般の1対1では双方の同意が必要です。公式の会話では、同意した既読がBusinessの表示設定に従って共有されます。'))),
+    e('label',{class:'switch-row'},groupReadNames,e('span',{},e('b',{},'グループの既読にニックネームを表示する'),
+      e('small',{},'オンにしてから参加中に届いた投稿について、投稿者に既読とニックネームを共有します。'))),
     e('div',{class:'form-actions'},profileSubmit));
+  guardNicknameComposition(name, profileForm);
   profileForm.addEventListener('submit',call(async event=>{
-    event.preventDefault(); profileSubmit.disabled=true;
+    event.preventDefault();
+    if (avatarField.disabled) return;
+    profileSubmit.disabled = avatarField.disabled = true;
+    reads.disabled=groupReadNames.disabled=true;
     try {
-      const updated=await api('/api/profile','PATCH',{name:name.value.trim(),avatar:draft.avatar,shareReads:reads.checked});
+      const changes={name:name.value.trim(),avatar:draft.avatar,avatarImage:draft.avatarImage};
+      if (reads.checked!==!!draft.shareReads) changes.shareReads=reads.checked;
+      if (groupReadNames.checked!==!!draft.shareGroupReadNames) changes.shareGroupReadNames=groupReadNames.checked;
+      const updated=await api('/api/profile','PATCH',changes);
+      Object.assign(draft,updated);
+      delete draft.avatarImage;
+      reads.checked=!!updated.shareReads;
+      groupReadNames.checked=reads.checked && !!updated.shareGroupReadNames;
+      redraw();
       Object.assign(state.me,updated); $('account').replaceChildren(avatar(state.me,'small',true)); await refresh(); toast('プロフィールを保存しました。');
-    } finally { profileSubmit.disabled=false; }
+    } finally {
+      profileSubmit.disabled=avatarField.disabled=reads.disabled=false;
+      groupReadNames.disabled=!reads.checked;
+    }
   }));
 
   const email=e('input',{id:'contact-email',type:'email',autocomplete:'email',placeholder:'name@example.com'}); email.value=contact.email || '';
@@ -912,37 +1193,111 @@ async function accountDialog() {
 }
 function notificationSection(settings) {
   const group=e('div',{class:'notice-modes',role:'radiogroup','aria-label':'通知の受け取り方'});
+  const deliveryStatus=e('p',{class:'form-note',role:'status',hidden:true});
+  const selectedMode=()=>group.querySelector('input:checked')?.value || 'off';
+  let working=false;
+  const needsHomeScreen=appleMobileDevice() && !standalone();
+  const availableModes=new Map([
+    ['push',!!settings.push?.available && pushSupportedOnThisDevice()],
+    ['email',!!settings.email?.available && !!settings.email?.verified],
+    ['off',true]
+  ]);
   const options=[
-    ['push','端末で受け取る','ブラウザやホーム画面に新着だけを知らせます。',!!settings.push?.available],
-    ['email','メールで受け取る','認証済みメールアドレスへ新着を知らせます。',!!settings.email?.available && !!settings.email?.verified],
+    ['push','端末で受け取る','ブラウザやホーム画面に新着だけを知らせます。',availableModes.get('push')],
+    ['email','メールで受け取る','認証済みメールアドレスへ新着を知らせます。',availableModes.get('email')],
     ['off','通知しない','TowaNoteを開いたときだけ新着を確認します。',true]
   ];
   for (const [value,label,copy,available] of options) {
     const radio=e('input',{type:'radio',name:'notice-mode',value,disabled:!available}); radio.checked=settings.mode===value;
-    group.append(e('label',{class:'notice-mode'+(!available?' disabled':'')},radio,e('span',{},e('b',{},label),e('small',{},available?copy:(value==='email'?'メール認証後に選べます。':'この端末では利用できません。')))));
+    const unavailable=value==='push' && needsHomeScreen ? 'ホーム画面に追加したあとに選べます。' :
+      value==='email' ? 'メール認証後に選べます。' : 'この端末では利用できません。';
+    group.append(e('label',{class:'notice-mode'+(!available?' disabled':'')},radio,
+      e('span',{},e('b',{},label),e('small',{},available?copy:unavailable))));
   }
+  const homeScreenGuide=needsHomeScreen ? e('div',{class:'stack'},
+    e('p',{class:'form-note'},'iPhone・iPadの端末通知は、TowaNoteをホーム画面に追加し、ホーム画面のアイコンから開くと設定できます。'),
+    button('ホーム画面に追加する手順',installDialog,{class:'button'})) : null;
   const save=button('通知設定を保存',call(async()=>{
-    const mode=group.querySelector('input:checked')?.value || 'off'; save.disabled=true;
+    const mode=selectedMode();
+    working=true;
+    deliveryStatus.hidden=true;
+    updateControls();
     try {
       if (mode==='push') await enablePushSubscription(settings.push.publicKey);
-      else await removePushSubscription();
-      await api('/api/notifications','PATCH',{mode}); toast('通知設定を保存しました。');
-    } finally { save.disabled=false; }
+      settings=await api('/api/notifications','PATCH',{mode});
+      if (mode!=='push') await removePushSubscription();
+      toast('通知設定を保存しました。');
+    } finally {
+      working=false;
+      updateControls();
+    }
   }),{class:'button primary'});
-  return e('section',{class:'settings-section stack'},e('div',{class:'settings-heading'},e('span',{class:'settings-icon',icon:'bell'}),e('div',{},e('h3',{},'新着メッセージの通知'),e('p',{},'1対1の新着と自分宛てのメンションを、端末またはメールで受け取れます。'))),group,e('p',{class:'privacy-note',icon:'lock'},'送信者名やチャット本文は通知プレビューに表示しません。'),e('div',{class:'form-actions'},save));
+  const test=button('テスト通知を送る',call(async()=>{
+    const mode=settings.mode;
+    working=true;
+    deliveryStatus.hidden=true;
+    updateControls();
+    try {
+      await api('/api/notifications/test','POST',{mode});
+      deliveryStatus.textContent=mode==='email'
+        ? 'テストメールを送信しました。確認済みアドレスの受信箱で確認してください。'
+        : 'テスト通知を送信しました。この端末の通知で確認してください。';
+      deliveryStatus.hidden=false;
+    } finally {
+      working=false;
+      updateControls();
+    }
+  }),{class:'button'});
+  function updateControls(){
+    const available=availableModes.get(settings.mode) && (settings.mode==='push' ? settings.push?.subscribed :
+      settings.mode==='email' && settings.email?.verified);
+    save.disabled=working || !availableModes.get(selectedMode());
+    test.hidden=!available;
+    test.disabled=working || selectedMode()!==settings.mode || !availableModes.get(settings.mode);
+  }
+  group.addEventListener('change',()=>{
+    deliveryStatus.hidden=true;
+    updateControls();
+  });
+  updateControls();
+  return e('section',{class:'settings-section stack'},
+    e('div',{class:'settings-heading'},e('span',{class:'settings-icon',icon:'bell'}),
+      e('div',{},e('h3',{},'新着メッセージの通知'),e('p',{},'1対1の新着と自分宛てのメンションを、端末またはメールで受け取れます。'))),
+    group,homeScreenGuide,e('p',{class:'privacy-note',icon:'lock'},'送信者名やチャット本文は通知プレビューに表示しません。'),
+    e('div',{class:'form-actions'},test,save),deliveryStatus);
 }
 function applicationServerKey(value='') {
   const base64=(value+'='.repeat((4-value.length%4)%4)).replace(/-/g,'+').replace(/_/g,'/');
   return Uint8Array.from(atob(base64),char=>char.charCodeAt(0));
 }
 async function enablePushSubscription(publicKey) {
-  if (!('Notification' in window) || !('serviceWorker' in navigator) || !publicKey) throw new Error('この端末では通知を利用できません。');
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window) || !publicKey) throw new Error('この端末では通知を利用できません。');
   const permission=await Notification.requestPermission();
   if (permission!=='granted') throw new Error('ブラウザの通知を許可してください。');
-  const registration=await navigator.serviceWorker.ready;
-  let subscription=await registration.pushManager.getSubscription();
-  if (!subscription) subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:applicationServerKey(publicKey)});
+  let timer, subscription;
+  try {
+    subscription=await Promise.race([
+      (async()=>{
+        const registration=await navigator.serviceWorker.ready;
+        return await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({
+          userVisibleOnly:true,applicationServerKey:applicationServerKey(publicKey)
+        });
+      })(),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Push registration timed out')),12_000);})
+    ]);
+  } catch {
+    throw new Error('端末通知を登録できませんでした。ブラウザの通知許可を確認して、もう一度お試しください。');
+  } finally { clearTimeout(timer); }
   await api('/api/notifications/push','POST',subscription.toJSON());
+}
+async function restorePushSubscription() {
+  if (webDemo || !('Notification' in window) || Notification.permission!=='granted' ||
+      !('serviceWorker' in navigator)) return;
+  const settings=await api('/api/notifications');
+  if (settings.mode!=='push' || settings.push?.subscribed || !settings.push?.available) return;
+  const registration=await navigator.serviceWorker.ready;
+  const subscription=await registration.pushManager.getSubscription();
+  if (subscription) await api('/api/notifications/push','POST',subscription.toJSON());
 }
 async function removePushSubscription() {
   if (!('serviceWorker' in navigator)) return;
@@ -991,11 +1346,57 @@ function attachmentCards(items=[]) {
 function openMessageMenu(m) {
   const room=currentRoom();
   const owned=m.uid===state.me.id;
-  const options=[button('返信',()=>{closeDialog();mode('reply',m);},{icon:'reply'}),button('リアクション',()=>reactionDialog(m),{icon:'smile'})];
-  if (owned) options.push(button('編集',()=>{closeDialog();mode('edit',m);},{icon:'edit'}));
+  const conversation=room?.businessMode!=='broadcast';
+  const options=[button('リアクション',()=>reactionDialog(m),{icon:'smile'})];
+  if (conversation) options.unshift(button('返信',()=>{closeDialog();mode('reply',m);},{icon:'reply'}));
+  if (owned && conversation && !m.stickerId) options.push(button('編集',()=>{closeDialog();mode('edit',m);},{icon:'edit'}));
   if (room?.owner===state.me.id || room?.kind==='dm') options.push(button(m.pinned?'アナウンスから外す':'アナウンスに表示',call(async()=>{await messageAction(m,'pin',{enabled:!m.pinned});closeDialog();}),{icon:'sparkles'}));
   if (owned || room?.owner===state.me.id) options.push(button('削除する',()=>confirmDialog('メッセージを削除しますか？','本文とリアクションが削除され、元に戻せません。','削除する',()=>messageAction(m,'delete',{})),{class:'button danger',icon:'x'}));
+  if (!owned && !m.deleted && room?.kind==='room') options.push(button('非公開で個別相談',call(()=>consultPrivately(m)),{icon:'lock'}));
+  if (!owned && !m.deleted) options.push(button('通報する',()=>reportMessage(m),{icon:'flag'}));
   openDialog('メッセージのメニュー',e('p',{class:'menu-excerpt'},excerpt(m.body,100)),e('div',{class:'message-menu'},...options));
+}
+async function consultPrivately(message) {
+  const origin=state.current;
+  const reference=await api('/api/rooms/'+encodeURIComponent(origin)+'/consult','POST',{message:message.id});
+  if (state.current!==origin) return;
+  confirmDialog('非公開で個別相談',reference.quote.name+'の投稿「'+excerpt(reference.quote.body,110)+'」を添えて、個別チャットへ移動します。',
+    '個別チャットへ',async()=>{
+      const path=reference.account?'/api/official-accounts/'+encodeURIComponent(reference.account)+'/contact':'/api/dm';
+      const {room}=await api(path,'POST',reference.peer?{peer:reference.peer}:{});
+      if ($('dialog-title').textContent==='非公開で個別相談') closeDialog();
+      state.privateQuotes.set(room,reference.quote);
+      await updateInbox();
+      await selectRoom(room);
+      $('composer-text').focus();
+    });
+}
+function reportMessage(message) {
+  const categories = [['spam','迷惑行為'],['abuse','嫌がらせ'],['fraud','不審な案内'],['privacy','個人情報'],['other','その他']];
+  const category=e('select',{id:'report-category'},...categories.map(([value,label])=>e('option',{value},label)));
+  const reason=e('textarea',{id:'report-reason',rows:4,maxlength:240,placeholder:'気になった点を入力できます'});
+  const send=e('button',{type:'submit',class:'button primary'},'通報を送信');
+  const error=e('p',{class:'form-error',role:'alert',hidden:true});
+  const form=e('form',{class:'stack'},
+    e('p',{class:'form-copy'},'サイト運営者に、選んだメッセージの抜粋と通報理由が送られます。'),
+    e('label',{for:'report-category'},'通報の種類'),category,
+    e('label',{for:'report-reason'},'補足（任意）'),reason,error,
+    e('div',{class:'form-actions'},send));
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if (send.disabled) return;
+    send.disabled=true;
+    error.hidden=true;
+    try {
+      await api('/api/reports','POST',{room:message.room,message:message.id,category:category.value,reason:reason.value.trim()});
+      if (form.isConnected) closeDialog();
+      toast('通報を受け付けました。');
+    } catch (failure) {
+      error.textContent=failure.message;
+      error.hidden=false;
+    } finally { send.disabled=false; }
+  });
+  openDialog('メッセージを通報',form);
 }
 function bindLongPress(node,m) {
   let timer;
@@ -1008,38 +1409,82 @@ function bindLongPress(node,m) {
   node.addEventListener('contextmenu',event=>{if(event.target.closest('a'))return;event.preventDefault();openMessageMenu(m);});
 }
 async function receiptDialog(m) {
+  const generation=state.generation;
   const data=await api('/api/messages/'+m.id+'/receipts');
-  const copy=data.kind==='room' ? (data.count===null?'プライバシー保護のため、既読を共有した人が3人以上いるときだけ人数を表示します。':data.count+'人が既読です。') : (data.count===null?'共有された既読情報はありません。':data.count?'相手が既読です。':'共有された既読情報はありません。');
-  openDialog('既読の確認',e('p',{class:'form-copy'},copy),...(data.people?.length?[e('ul',{class:'members'},...data.people.map(person=>e('li',{},avatar(person,'small'),e('span',{},person.name))))]:[]));
+  if (generation!==state.generation) return;
+  const people=data.people || [];
+  const group=data.kind==='room';
+  const copy=group
+    ? (data.count===null ? '既読を共有した人が3人以上のときに人数を表示します。' : data.count+'人が既読を共有しています。')
+    : (data.count ? '相手が既読です。' : '共有された既読情報はありません。');
+  const content=[e('p',{class:'form-copy'},copy)];
+  if (people.length) {
+    if (group) content.push(e('h3',{},'名前を共有した人'));
+    content.push(e('ul',{class:'members'},...people.map(person=>e('li',{},avatar(person,'small'),e('span',{},person.name)))));
+  }
+  openDialog('既読の確認',...content);
+}
+function reactionCounter(message,reaction) {
+  const mascot=findReaction(reaction.emoji);
+  const pressed=Boolean(reaction.mine);
+  const control=button(mascot?String(reaction.count):reaction.emoji+' '+reaction.count,call(()=>
+    messageAction(message,'reaction',{enabled:!pressed,emoji:reaction.emoji})),
+  {class:'reaction'+(mascot?' towa-sticker-reaction':'')+(pressed?' active':''),
+    'aria-pressed':String(pressed),'aria-label':(mascot?.label || reaction.emoji)+' '+reaction.count+'件'});
+  if (mascot) control.prepend(reactionArt(mascot));
+  return control;
 }
 function messagePanel(m) {
   const owned=m.uid===state.me.id;
-  const tools=e('div',{class:'message-actions'},iconButton('返信','reply',()=>mode('reply',m)),iconButton('リアクションを追加','smile',()=>reactionDialog(m)),iconButton('その他の操作','more',()=>openMessageMenu(m)));
-  const body=m.deleted?e('p',{class:'message-deleted'},'削除されたメッセージ'):richMessageText(m.body);
+  const tools=e('div',{class:'message-actions'},
+    currentRoom()?.businessMode==='broadcast'?null:iconButton('返信','reply',()=>mode('reply',m)),
+    iconButton('リアクションを追加','smile',()=>reactionDialog(m)),iconButton('その他の操作','more',()=>openMessageMenu(m)));
+  const sticker=!m.deleted && findSticker(m.stickerId);
+  const body=m.deleted?e('p',{class:'message-deleted'},'削除されたメッセージ'):sticker?stickerArt(sticker):richMessageText(m.body);
   const reply = m.reply && !m.deleted ? button('',call(async () => {
     if (!m.reply_body) return;
     await selectRoom(m.room,m.reply);
   }),{class:'quoted','aria-label':m.reply_body?m.reply_name+'さんの返信元へ移動':'返信元は表示できません',disabled:!m.reply_body}) : null;
   if (reply) reply.append(e('span',{icon:'reply'}),e('strong',{},m.reply_body ? m.reply_name : '返信元'),e('span',{},m.reply_body || '削除されました'));
-  const reactions = (m.reactions || []).map(r => button(r.emoji+' '+r.count,call(() =>
-    messageAction(m,'reaction',{enabled:!r.mine,emoji:r.emoji})),{class:'reaction'+(r.mine?' active':''),'aria-pressed':!!r.mine+''}));
+  const reactions = (m.reactions || []).map(reaction=>reactionCounter(m,reaction));
   if (!m.deleted) reactions.push(iconButton('リアクションを追加','smile',() => reactionDialog(m),{class:'icon reaction-add'}));
   const mentions=m.mentions?.length?e('div',{class:'message-mentions','aria-label':'メンション'},...m.mentions.map(person=>e('span',{},'@'+person.name))):null;
-  const receipts=owned && state.me.shareReads && !m.deleted ? button('既読を確認',call(()=>receiptDialog(m)),{class:'receipt-button',icon:'checkCircle'}):null;
+  const receipts=owned && (currentRoom()?.kind==='room' || state.me.shareReads) && !m.deleted && currentRoom()?.memberReceipts!==false ?
+    button('既読を確認',call(()=>receiptDialog(m)),{class:'receipt-button',icon:'checkCircle'}):null;
+  const officialCard=!m.deleted && m.business ? businessCard(m.business.card,id=>apiPath('/api/business/assets/'+encodeURIComponent(id))) : null;
+  const articleCard=!m.deleted && m.linkCard ? e('a',{class:'chat-article-card',href:m.linkCard.url,target:'_blank',rel:'noopener noreferrer'},
+    articleThumbnail(m.linkCard,m.room),e('span',{},e('b',{},m.linkCard.title),e('small',{},excerpt(m.linkCard.url,90))),
+    e('span',{icon:'external','aria-hidden':'true'})) : null;
   const article=e('article',{class:'message'+(owned?' own':'')+(m.deleted?' deleted':''),id:'m-'+m.id,tabindex:'-1'},
     avatar(m),e('div',{class:'message-content'},
-      e('header',{},e('b',{},m.name),owned?e('small',{class:'you'},'自分'):null,
+      e('header',{},e('b',{class:'message-author'},m.name),owned?e('small',{class:'you'},'自分'):null,
         e('time',{datetime:new Date(m.at).toISOString()},formatTime(m.at)),
         m.edited && !m.deleted ? e('small',{},'編集済み'):null,m.pinned?e('span',{class:'message-pin',icon:'sparkles','aria-label':'アナウンス表示中'}):null),
-      reply,mentions,body,!m.deleted && m.attachments?.length?attachmentCards(m.attachments):null,!m.deleted?e('div',{class:'message-meta'},e('div',{class:'reactions'},...reactions),receipts):null),m.deleted?null:tools);
+      e('div',{class:'message-body-row'},
+        e('div',{class:'message-bubble'+(sticker&&!reply&&!m.quote?' towa-sticker-bubble':'')},reply,mentions,m.quote && !m.deleted ? e('blockquote',{class:'private-quote'},
+          e('b',{},m.quote.name || 'グループからの引用'),e('span',{},m.quote.body)) : null,
+          !m.deleted && m.business ? e('span',{class:'business-message-label'},'公式配信') : null,
+          body,officialCard,articleCard,!m.deleted && m.attachments?.length?attachmentCards(m.attachments):null),
+        m.deleted ? null : tools),
+      !m.deleted?e('div',{class:'message-meta'},e('div',{class:'reactions'},...reactions),receipts):null));
   bindLongPress(article,m);
   return article;
 }
 function reactionDialog(m) {
-  openDialog('リアクションを追加',e('div',{class:'action-grid'},...emojiOptions.map(emoji => {
-    const mine = m.reactions.some(r=>r.emoji===emoji && r.mine);
-    return button(emoji,call(async () => { await messageAction(m,'reaction',{enabled:!mine,emoji}); closeDialog(); }),
-      {class:'button reaction pick','aria-label':emoji+(mine?'を解除':'を追加'),'aria-pressed':mine+''});
+  openDialog('リアクションを追加',e('div',{class:'towa-reaction-grid'},...mascotReactions.map(reaction => {
+    const mine = Boolean(m.reactions?.some(r=>r.emoji===reaction.id && r.mine));
+    const pick=e('button',{type:'button',class:'towa-reaction-choice','aria-label':reaction.label+(mine?'を解除':'を追加'),
+      'aria-pressed':String(mine)},reactionArt(reaction),e('span',{},reaction.label));
+    pick.addEventListener('click',call(async()=>{
+      pick.disabled=true;
+      try {
+        await messageAction(m,'reaction',{enabled:!mine,emoji:reaction.id});
+        if (pick.isConnected) closeDialog();
+      } finally {
+        pick.disabled=false;
+      }
+    }));
+    return pick;
   })));
 }
 async function messageAction(m, action, body) {
@@ -1103,17 +1548,30 @@ function renderComposer(reset = false) {
   $('composer-area').hidden = !room;
   if (!room) return;
   const status = state.modes.get(room.id);
-  $('compose-mode').hidden = !status;
+  const field = $('composer-text');
+  if (reset) field.value = status?.type==='edit' ? status.value : readDraft(room.id);
+  const broadcast = room.businessMode==='broadcast';
+  $('composer').hidden=broadcast;
+  if (broadcast) {
+    $('composer-note').textContent='この会話は配信専用です。';
+    $('composer-note').classList.add('business-feed-note');
+    return;
+  }
+  $('composer-note').classList.remove('business-feed-note');
+  const quote=state.privateQuotes.get(room.id);
+  $('compose-mode').hidden = !status && !quote;
   $('compose-mode').replaceChildren();
   if (status) $('compose-mode').append(e('span',{icon:status.type==='edit'?'edit':'reply'}),
     e('span',{},status.type==='edit'?'メッセージを編集中':status.message.name+' さんに返信 · '+excerpt(status.message.body,54)),
     iconButton('キャンセル','x',() => cancelMode(room.id)));
-  const field = $('composer-text');
-  if (reset) field.value = status?.type==='edit' ? status.value : readDraft(room.id);
+  else if (quote) $('compose-mode').append(e('span',{icon:'lock'}),
+    e('span',{},'引用 · '+quote.name+' · '+excerpt(quote.body,72)),
+    iconButton('引用を外す','x',()=>{state.privateQuotes.delete(room.id);renderComposer();}));
   field.placeholder = room.kind==='room' ? '# '+room.title+' にメッセージを送る' : room.title+' さんにメッセージを送る';
   $('room-scope').replaceChildren(e('span',{icon:room.kind==='room'?'hash':'lock'}),room.kind==='room'?'公開ルーム':'1対1の会話');
   $('send').firstElementChild.textContent = status?.type==='edit' ? '保存' : '送信';
   $('send').disabled = state.sending.has(room.id);
+  $('open-stickers').disabled = status?.type==='edit' || state.sending.has(room.id);
   field.readOnly = state.sending.has(room.id);
   const uploads=state.uploads.get(room.id) || [];
   const preview=$('upload-preview');
@@ -1138,7 +1596,7 @@ function remember() {
   }
 }
 function mode(type,m) {
-  if (state.current!==m.room) return;
+  if (state.current!==m.room || currentRoom()?.businessMode==='broadcast') return;
   remember();
   state.modes.set(m.room,{type,message:m,value:m.body});
   renderComposer(true);
@@ -1149,31 +1607,62 @@ function cancelMode(room) {
   renderComposer(true);
   $('composer-text').focus();
 }
+async function postMemberMessage(room,payload) {
+  const key=pendingKey(room,payload.stickerId);
+  const request = pendingSend(room,payload);
+  try {
+    await api('/api/rooms/'+room+'/messages','POST',{...payload,request});
+  } catch (error) {
+    if (error instanceof TypeError) throw new Error('送信の応答を確認できませんでした。同じメッセージを再送できます。');
+    throw error;
+  }
+  sessionStorage.removeItem(key);
+}
+function openStickers() {
+  const room=currentRoom();
+  if (!room || room.businessMode==='broadcast') return;
+  openDialog('スタンプ',stickerPicker({defaultCharacter:findAnimal(state.me.avatar)?.id,onSend:async(stickerId,picker)=>{
+    const status=state.modes.get(room.id);
+    if (state.current!==room.id || currentRoom()?.businessMode==='broadcast' || status?.type==='edit' || state.sending.has(room.id)) {
+      throw new Error('会話を開き直してからスタンプを送信してください。');
+    }
+    const quote=state.privateQuotes.get(room.id);
+    const payload={stickerId,reply:status?.message.id,...(quote?{quote:{room:quote.room,mid:quote.mid}}:{})};
+    state.sending.add(room.id);
+    renderComposer();
+    try {
+      await postMemberMessage(room.id,payload);
+      state.modes.delete(room.id);
+      state.privateQuotes.delete(room.id);
+      if (picker.isConnected) closeDialog();
+      if (state.current===room.id) await selectRoom(room.id).catch(error=>toast(error.message));
+    } finally {
+      state.sending.delete(room.id);
+      renderComposer();
+    }
+  }}));
+}
 async function sendMessage(event) {
   event.preventDefault();
   const room = state.current;
   const value = $('composer-text').value.trim();
   const attachments=(state.uploads.get(room)||[]).map(item=>item.id);
   const mentions=[...(state.mentions.get(room)||new Set())];
-  if (!room || (!value && !attachments.length) || state.sending.has(room)) return;
+  if (!room || currentRoom()?.businessMode==='broadcast' || (!value && !attachments.length) || state.sending.has(room)) return;
   const status = state.modes.get(room);
   state.sending.add(room);
   renderComposer();
   try {
     if (status?.type==='edit') await api('/api/messages/'+status.message.id+'/edit','PATCH',{body:value});
     else {
-      const payload = {body:value,reply:status?.message.id,attachments,mentions};
-      const request = pendingSend(room,payload);
-      try {
-        await api('/api/rooms/'+room+'/messages','POST',{...payload,request});
-      } catch (error) {
-        if (error instanceof TypeError) throw new Error('送信の応答を確認できませんでした。同じメッセージを再送できます。');
-        throw error;
-      }
-      sessionStorage.removeItem(pendingKey(room));
+      const quote=state.privateQuotes.get(room);
+      const payload = {body:value,reply:status?.message.id,attachments,mentions,
+        ...(quote?{quote:{room:quote.room,mid:quote.mid}}:{})};
+      await postMemberMessage(room,payload);
       rememberDraft(room,'');
       state.uploads.delete(room);
       state.mentions.delete(room);
+      state.privateQuotes.delete(room);
     }
     state.modes.delete(room);
     if (state.current===room) {
@@ -1220,8 +1709,15 @@ async function handleAttachments(files) {
 }
 
 async function updateInbox() {
+  const previousMode=currentRoom()?.businessMode;
+  const previousReceipts=currentRoom()?.memberReceipts;
   state.inbox = await api('/api/inbox');
   renderNav();
+  if (currentRoom()?.businessMode!==previousMode) {
+    menuFetchedAt=0;
+    renderComposer();
+    renderTimeline();
+  } else if (currentRoom()?.memberReceipts!==previousReceipts) renderTimeline();
 }
 async function loadRoom(id, target, generation) {
   const [history,members,pins] = await Promise.all([
@@ -1239,6 +1735,75 @@ async function loadRoom(id, target, generation) {
   followLatest(target);
   seeLatest();
 }
+let menuRoom;
+let menuValue;
+let menuFetchedAt=0;
+let menuLoading=false;
+let menuRevision=0;
+function resetBusinessMenu() {
+  menuRoom=currentRoom()?.id;
+  menuRevision++;
+  menuValue=null;
+  menuFetchedAt=0;
+  menuLoading=false;
+  $('business-menu-host').hidden=true;
+  $('business-menu-host').replaceChildren();
+}
+function renderBusinessMenu(room,data,path,generation) {
+  if (room.id!==menuRoom) return;
+  const active=currentRoom();
+  if (active && active.businessMode!==data.mode) {
+    active.businessMode=data.mode;
+    renderComposer();
+    renderTimeline();
+  }
+  const value=JSON.stringify(data);
+  if (value===menuValue) return;
+  const host=$('business-menu-host');
+  const isOpen=host.querySelector('details')?.open;
+  const insertText=data.mode==='broadcast' ? null : text=>{
+    if (state.modes.get(room.id)?.type==='edit') {
+      toast('メッセージの編集を終えてからお使いください。');
+      return;
+    }
+    const field=$('composer-text');
+    const value=field.value ? field.value+'\n'+text : text;
+    if (value.length>field.maxLength) {
+      toast('入力できる文字数を超えています。');
+      return;
+    }
+    field.value=value;
+    remember();
+    field.focus();
+  };
+  const view=memberBusinessMenu(data,id=>apiPath('/api/business/assets/'+encodeURIComponent(id)),call(async subscribed=>{
+    await requestBusinessMenu(room,path,generation,{subscribed});
+    if (generation===state.generation) toast(subscribed?'個別配信を再開しました。':'個別配信を停止しました。');
+  }),isOpen,insertText);
+  menuValue=value;
+  host.replaceChildren(...(view?[view]:[]));
+  host.hidden=!view;
+}
+async function requestBusinessMenu(room,path,generation,change) {
+  const revision=++menuRevision;
+  menuLoading=true;
+  try {
+    const data=await api(path,change?'PATCH':'GET',change);
+    if (generation===state.generation && revision===menuRevision) renderBusinessMenu(room,data,path,generation);
+  } catch (error) {
+    if (change) throw error;
+  } finally {
+    if (generation===state.generation && revision===menuRevision) {
+      menuFetchedAt=Date.now();
+      menuLoading=false;
+    }
+  }
+}
+async function refreshBusinessMenu() {
+  const room=currentRoom();
+  if (!room || !(room.business || room.official) || menuLoading || Date.now()-menuFetchedAt<20_000) return;
+  await requestBusinessMenu(room,'/api/rooms/'+encodeURIComponent(room.id)+'/business-menu',state.generation);
+}
 async function selectRoom(id, target) {
   if (state.current !== id) remember();
   const generation = ++state.generation;
@@ -1248,8 +1813,7 @@ async function selectRoom(id, target) {
   state.members = [];
   state.pins = [];
   state.older = false;
-  if (matchMedia('(max-width: 720px)').matches) setNavOpen(false);
-  else $('desk').classList.remove('nav-open');
+  if (narrowChat.matches) setNavOpen(false);
   $('latest').hidden = !target;
   if (id) localStorage.setItem('relay-open:'+state.me.id,id);
   renderNav();
@@ -1257,6 +1821,8 @@ async function selectRoom(id, target) {
   renderDetails();
   renderAnnouncement();
   renderComposer(true);
+  resetBusinessMenu();
+  void refreshBusinessMenu();
   renderTimeline();
   if (id) await loadRoom(id,target,generation);
 }
@@ -1280,6 +1846,7 @@ async function refresh() {
     const room = currentRoom();
     if (!room && state.current) { await selectRoom(initialConversation()); return; }
     if (!room) return;
+    void refreshBusinessMenu();
     const generation = state.generation;
     const visibleAtEnd = nearBottom();
     const [members,pins,changes] = await Promise.all([
@@ -1291,11 +1858,18 @@ async function refresh() {
       const pane = $('timeline');
       const top = pane.scrollTop;
       const oldLast = state.rows.at(-1)?.id || 0;
+      const version=row=>row.deleted?'deleted':row.edited ?? null;
+      const previousUpdates=new Map(state.rows.map(row=>[row.id,version(row)]));
+      const linksMayHaveChanged=changes.rows.some(row=>!previousUpdates.has(row.id) ||
+        previousUpdates.get(row.id)!==version(row));
       const edge = changes.rows[0]?.id || 0;
       const previous = state.rows.filter(m=>m.id<edge && (!visibleAtEnd || state.rows.length>50));
       state.rows = [...previous,...changes.rows];
       state.older = previous.length ? state.older : changes.more;
       renderTimeline();
+      if (linksMayHaveChanged && (!state.detailsOpen || state.detailTab!=='shared' || state.mediaTab!=='links')) {
+        state.library.delete(libraryKey(room.id,'links'));
+      } else if (linksMayHaveChanged) revalidateSharedLinks();
       if (visibleAtEnd) bottom();
       else {
         pane.scrollTop = top;
@@ -1325,7 +1899,9 @@ function connectPolling() {
   let reconnectTimer;
   let retry = 1000;
   const poll = async () => {
-    if (running || socketOpen || document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible') return;
+    void refreshBusinessMenu();
+    if (running || socketOpen) return;
     running = true;
     try {
       const {revision} = await api('/api/revision');
@@ -1375,49 +1951,143 @@ function connect() {
 }
 
 function standalone() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone===true; }
-function updateInstallOffer() { $('install-app').hidden=standalone() || (!state.installPrompt && !/iPhone|iPad|Macintosh/.test(navigator.userAgent)); }
+function appleMobileDevice() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+}
+function appleDesktopInstallMenu() {
+  const agent=navigator.userAgent;
+  const safariVersion=agent.match(/Version\/(\d+)(?:\.\d+)* Safari\//)?.[1];
+  return agent.includes('Macintosh') && !appleMobileDevice() && Number(safariVersion)>=17;
+}
+function pushSupportedOnThisDevice() {
+  return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window &&
+    (!appleMobileDevice() || standalone());
+}
+function installAvailable() {
+  return !standalone() && Boolean(state.installPrompt || appleMobileDevice() || appleDesktopInstallMenu());
+}
+function guestInstallAvailable() {
+  return installAvailable() && !sessionStorage.getItem(inviteStorage);
+}
+function updateInstallOffer() {
+  const available=installAvailable();
+  $('install-app').hidden=!available;
+  $('install-app').lastElementChild.textContent=appleDesktopInstallMenu()?'Dockに追加':'ホームに追加';
+  if ($('login-install')) $('login-install').hidden=!guestInstallAvailable();
+}
 async function installDialog() {
   if (state.installPrompt) {
     const prompt=state.installPrompt; state.installPrompt=null; closeDialog();
     await prompt.prompt(); await prompt.userChoice; updateInstallOffer(); return;
   }
-  const safari=/iPhone|iPad/.test(navigator.userAgent);
-  openDialog('ホーム画面に追加',e('div',{class:'install-guide'},e('span',{class:'install-hero',icon:'download'}),
-    e('h3',{},safari?'Safari の共有メニューから追加できます':'ブラウザのメニューからインストールできます'),
-    e('p',{},safari?'画面下の共有ボタンを押し、「ホーム画面に追加」を選んでください。':'アドレスバー付近のインストールアイコン、またはブラウザのメニューにある「アプリをインストール」を選んでください。'),
+  const appleMobile=appleMobileDevice();
+  const appleDesktop=appleDesktopInstallMenu();
+  const title=appleDesktop?'Dockに追加':'ホーム画面に追加';
+  const heading=appleDesktop?'Safariの共有メニューから追加できます':
+    appleMobile?'共有メニューから追加できます':'ブラウザのメニューからインストールできます';
+  const instructions=appleDesktop?'macOS Sonoma以降のSafariで、共有メニューまたは「ファイル」メニューから「Dockに追加」を選んでください。':
+    appleMobile?'共有ボタンを押し、「ホーム画面に追加」を選びます。「ウェブアプリとして開く」が表示されたらオンにして追加し、ホーム画面のTowaNoteを開いてください。':
+    'アドレスバー付近のインストールアイコン、またはブラウザのメニューにある「アプリをインストール」を選んでください。';
+  openDialog(title,e('div',{class:'install-guide'},e('span',{class:'install-hero',icon:'download'}),
+    e('h3',{},heading),e('p',{},instructions),
     e('p',{class:'privacy-note',icon:'lock'},'インストールしても、通知にはチャット本文を表示しません。')));
 }
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();state.installPrompt=event;updateInstallOffer();});
 window.addEventListener('appinstalled',()=>{state.installPrompt=null;updateInstallOffer();toast('ホーム画面に追加しました。');});
 
 $('explore').onclick = () => discover();
-$('official-contact').onclick = call(async () => {
-  const {accounts} = await api('/api/official-accounts');
+async function showContact() {
+  const loading = empty('運営アカウントを読み込んでいます…');
+  openDialog('お問い合わせ',settingsBack(),loading);
+  let accounts;
+  try { ({accounts} = await api('/api/official-accounts')); }
+  catch (error) { if (loading.isConnected) loading.textContent = error.message; return; }
+  if (!$('dialog').open || !loading.isConnected) return;
   const choices = accounts.map(account => button(account.name,call(async () => {
     const {room} = await api('/api/official-accounts/'+encodeURIComponent(account.id)+'/contact','POST',{});
     closeDialog();
     await updateInbox();
     await selectRoom(room);
   }),{class:'button wide'}));
-  openDialog('運営に問い合わせる',e('p',{class:'pane-intro'},'問い合わせ内容は、選択した運営アカウントの担当者が確認します。'),
+  openDialog('お問い合わせ',settingsBack(),e('p',{class:'pane-intro'},'問い合わせ内容は、選択した運営アカウントの担当者が確認します。'),
     ...(choices.length?choices:[empty('現在利用できる運営アカウントがありません。')]));
-});
+}
+function settingsBack() {
+  return button('‹ 設定に戻る',workspaceSettings,{class:'button settings-back'});
+}
+function themeDialog() {
+  const list = e('div',{class:'settings-menu'});
+  for (const theme of themes) {
+    const option = button('',() => {
+      applyTheme(theme);
+      localStorage.setItem(themeKey,theme.id);
+      for (const item of list.children) item.setAttribute('aria-pressed',String(item===option));
+    },{class:'settings-item','aria-pressed':String(theme===activeTheme)});
+    option.append(e('span',{class:'theme-swatch','data-theme':theme.id,'aria-hidden':'true'}),
+      e('span',{class:'settings-item-copy'},e('b',{},theme.name),e('small',{},theme.description)),
+      e('span',{class:'theme-check',icon:'check'}));
+    list.append(option);
+  }
+  openDialog('テーマを変更',settingsBack(),list);
+  list.querySelector('[aria-pressed="true"]').focus();
+}
+async function devicesDialog() {
+  const list=e('div',{class:'device-list',role:'region','aria-label':'ログイン中の端末一覧'},empty('読み込んでいます…'));
+  openDialog('ログイン中の端末',list,settingsBack());
+  try {
+    const {devices}=await api('/api/devices');
+    if (!list.isConnected) return;
+    list.replaceChildren(...devices.map(device=>{
+      const action=device.current ? e('span',{class:'device-current'},'現在の端末') :
+        button('ログアウト',()=>confirmDialog('この端末をログアウトしますか？',device.label+'のログインを終了します。',
+          'この端末をログアウト',async()=>{
+            await api('/api/devices/'+encodeURIComponent(device.id)+'/revoke','POST',{});
+            toast('選択した端末をログアウトしました。');
+            await devicesDialog();
+          }),{class:'button'});
+      const seen=device.lastSeen ?? device.last_seen;
+      const time=seen ? new Intl.DateTimeFormat('ja-JP',{dateStyle:'short',timeStyle:'short'}).format(seen) : '';
+      return e('div',{class:'device-row'},e('span',{},e('b',{},device.label),e('small',{},'最終アクセス '+time)),action);
+    }));
+    if (!devices.length) list.append(empty('ログイン中の端末情報がありません。'));
+  } catch (error) {
+    if(list.isConnected) list.replaceChildren(e('p',{class:'form-error',role:'alert'},error.message));
+  }
+}
+function workspaceSettings() {
+  const setting = (id,title,description,svg,onClick) => e('button',{type:'button',id,class:'settings-item',click:onClick},
+    e('span',{class:'settings-icon',icon:svg}),
+    e('span',{class:'settings-item-copy'},e('b',{},title),e('small',{},description)),
+    e('span',{class:'settings-item-arrow',icon:'arrow'}));
+  openDialog('設定',e('div',{class:'settings-menu'},
+    setting('profile-settings','プロフィールと通知','ニックネームや通知方法を変更する','user',call(accountDialog)),
+    setting('device-settings','ログイン中の端末','ログインの確認と端末ごとのログアウト','lock',call(devicesDialog)),
+    setting('theme-settings','テーマを変更',activeTheme.name,'palette',themeDialog),
+    setting('official-contact','お問い合わせ','運営にメッセージを送る','chat',call(showContact)),
+    setting('help','使い方','チャットの基本操作を見る','help',showHelp)));
+}
+$('workspace-settings').onclick = workspaceSettings;
 $('start-dm').onclick = () => discover(true);
 $('create-room').onclick = createRoomDialog;
 $('global-search').onclick = searchDialog;
 $('account').onclick = call(accountDialog);
-$('show-nav').onclick = () => {
-  const mobile=matchMedia('(max-width: 720px)').matches;
-  if (mobile) setNavOpen(!$('desk').classList.contains('nav-open'));
-  else setNavOpen($('desk').classList.contains('nav-collapsed'));
-};
+$('show-nav').onclick = () => setNavOpen($('show-nav').getAttribute('aria-expanded')!=='true');
+narrowChat.addEventListener('change',() => {
+  if ($('desk').hidden) return;
+  setNavOpen(!narrowChat.matches && localStorage.getItem('relay-nav-open')!=='0');
+  if (narrowChat.matches) setDetailsOpen(false);
+});
 $('install-app').onclick = installDialog;
 $('latest').onclick = call(() => selectRoom(state.current));
 $('mention').onclick = mentionPicker;
+$('attachment-input').accept = attachmentAccept;
 $('attach').onclick = () => $('attachment-input').click();
 $('attachment-input').addEventListener('change',call(async event=>{await handleAttachments(event.target.files);event.target.value='';}));
+$('open-stickers').append(reactionArt(findReaction('towa-wave')));
+$('open-stickers').onclick = openStickers;
 $('emoji').onclick = () => {
-  openDialog('絵文字を挿入',e('div',{class:'action-grid'},...emojiOptions.map(emoji => button(emoji,() => {
+  openDialog('絵文字を挿入',e('div',{class:'action-grid'},...legacyReactions.map(emoji => button(emoji,() => {
     closeDialog();
     const field = $('composer-text');
     field.setRangeText(emoji,field.selectionStart,field.selectionEnd,'end');
@@ -1425,13 +2095,15 @@ $('emoji').onclick = () => {
     field.focus();
   },{class:'button reaction pick'}))));
 };
-$('help').onclick = () => openDialog('TowaNoteの使い方',
+function showHelp() {
+  openDialog('TowaNoteの使い方',settingsBack(),
   e('div',{class:'help-list'},
     e('h3',{},'グループチャット'),e('p',{},'招待URLやQRコードから参加できます。作成者は、誰でも参加できる形式とパスワード制を選べます。'),
     e('h3',{},'ダイレクトメッセージ'),e('p',{},'当事者だけに表示される1対1の会話です。「＋」で相手を選びます。'),
     e('h3',{},'運営への問い合わせ'),e('p',{},'選んだ運営アカウントの担当者が対応します。一般ユーザー同士のダイレクトメッセージとは分けて表示されます。'),
     e('h3',{},'メッセージの操作'),e('p',{},'スマートフォンではメッセージを長押しすると、返信・リアクション・アナウンスなどのメニューが開きます。'),
     e('h3',{},'キーボード'),e('p',{},'Cmd / Ctrl + K で検索。Enter で送信、Shift + Enter で改行します。')));
+}
 $('composer').addEventListener('submit',call(sendMessage));
 $('composer-text').addEventListener('input',remember);
 $('composer-text').addEventListener('keydown',event => {
@@ -1447,9 +2119,10 @@ document.addEventListener('visibilitychange',() => {
   if (document.visibilityState==='visible' && state.me) { requestRefresh(); seeLatest(); }
 });
 document.addEventListener('keydown',event => {
-  if (event.key==='Escape' && !$('dialog').open && !$('onboarding').open && matchMedia('(max-width: 960px)').matches) {
-    if ($('desk').classList.contains('nav-open')) { setNavOpen(false); return; }
-    if (!$('desk').classList.contains('details-collapsed')) { setDetailsOpen(false); return; }
+  if ($('avatar-dialog').open) return;
+  if (event.key==='Escape' && !$('dialog').open && !$('onboarding').open) {
+    if ($('desk').classList.contains('nav-open')) { setNavOpen(false); $('show-nav').focus(); return; }
+    if (state.detailsOpen) { closeDetails(); return; }
   }
   if (state.me && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='k') {
     event.preventDefault();
@@ -1475,15 +2148,14 @@ async function start() {
     $('demo-badge').hidden = !session.demo;
     if (session.demo) $('desk').classList.add('demo');
     $('desk').hidden = false;
-    const mobile=matchMedia('(max-width: 720px)').matches;
-    const navOpen=localStorage.getItem('relay-nav-open')!=='0';
-    if (!mobile) setNavOpen(navOpen);
-    setDetailsOpen(!mobile && localStorage.getItem('relay-details-open')!=='0');
+    setNavOpen(!narrowChat.matches && localStorage.getItem('relay-nav-open')!=='0');
+    setDetailsOpen(false);
     updateInstallOffer();
     await updateInbox();
     await selectRoom(initialConversation());
     await pendingInvitation();
     if (session.poll) connectPolling(); else connect();
+    void restorePushSubscription().catch(()=>{});
   } catch (error) {
     if (!state.me) loginView({providers:[]},error.message);
     else toast(error.message);

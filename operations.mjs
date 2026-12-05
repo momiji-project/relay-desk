@@ -1,5 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { inviteQr } from './room-access.mjs';
+import { businessAccountMode } from './business-settings.mjs';
+import { assertBusinessContent, createBusinessWorkflow } from './business-workflow.mjs';
+import { createBusinessReads } from './business-reads.mjs';
+import { readPrivateQuote } from './private-quotes.mjs';
+import { findSticker } from './public/stickers.js';
 
 const sessionLifetime = 12 * 60 * 60 * 1000;
 const inviteLifetime = 48 * 60 * 60 * 1000;
@@ -74,9 +79,12 @@ function cleanPassword(value,requireThat) {
 }
 
 export function createOperations({
-  store,baseUrl,demo=false,poll=false,bootstrapCode='',roomAccess,rooms=roomAccess
+  store,baseUrl,demo=false,poll=false,bootstrapCode='',roomAccess,rooms=roomAccess,business,businessSettings,
+  conversationAttachments,siteOwnerInvites
 }={}) {
   prepare(store);
+  const workflow=createBusinessWorkflow({store});
+  const businessReads=createBusinessReads({store});
   const local=new URL(baseUrl).protocol==='http:';
   const cookieName=local?'towanote_ops':demo&&poll?'__Host-towanote_ops_demo':'__Host-towanote_ops';
 
@@ -118,11 +126,14 @@ export function createOperations({
     return result;
   }
   function availableInvitation(invite) {
-    if(!store.get('SELECT 1 FROM operator_users LIMIT 1')) {
-      return !!bootstrapCode&&equal(sha256(invite),sha256(bootstrapCode))?{bootstrap:true}:null;
-    }
-    return store.get(`SELECT account,role FROM operator_invites
-      WHERE hash=? AND used IS NULL AND expires>?`,sha256(invite),Date.now())||null;
+    const businessOwner=siteOwnerInvites?.inspect?.(invite);
+    if(businessOwner) return businessOwner;
+    const staff=store.get(`SELECT account,role FROM operator_invites
+      WHERE hash=? AND used IS NULL AND expires>?`,sha256(invite),Date.now());
+    if(staff) return {kind:'staff',...staff};
+    if(!store.get('SELECT 1 FROM operator_users LIMIT 1')&&bootstrapCode&&
+        equal(sha256(invite),sha256(bootstrapCode))) return {kind:'bootstrap'};
+    return null;
   }
   function memberCount(account) {
     return store.get(`SELECT count(DISTINCT uid) AS members FROM (
@@ -135,17 +146,17 @@ export function createOperations({
     const member=membership(account,operator);
     return member&&{id:account,name:member.name,members:memberCount(account),role:member.role};
   }
+  function insertAccountRows(operator,name,account,shadow,now=Date.now()) {
+    store.run(`INSERT INTO users
+      (id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
+      VALUES (?,'official',?,?,0,'slate',0,NULL,1)`,shadow,account,name);
+    store.run('INSERT INTO operator_accounts VALUES (?,?,?,?)',account,name,shadow,now);
+    store.run("INSERT INTO operator_memberships VALUES (?,?,'owner')",account,operator);
+  }
   function createAccount(operator,name) {
     const account=randomUUID();
     const shadow=randomUUID();
-    const now=Date.now();
-    store.transaction(()=>{
-      store.run(`INSERT INTO users
-        (id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
-        VALUES (?,'official',?,?,0,'slate',0,NULL,1)`,shadow,account,name);
-      store.run('INSERT INTO operator_accounts VALUES (?,?,?,?)',account,name,shadow,now);
-      store.run("INSERT INTO operator_memberships VALUES (?,?,'owner')",account,operator);
-    });
+    store.transaction(()=>insertAccountRows(operator,name,account,shadow));
     return account;
   }
   function conversation(account,room,operator,requireThat) {
@@ -156,16 +167,40 @@ export function createOperations({
     requireThat(target,404,'会話が見つかりません。');
     return {...target,shadow_uid:access.shadow_uid};
   }
-  function rowsFor(room,shadow) {
-    return store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official
+  function messageRows(rows) {
+    return rows.map(row=>{
+      const quote=readPrivateQuote(store,row.id);
+      return {...row,official:!!row.official,...(quote?{quote}:{})};
+    });
+  }
+  function rowsFor(room,shadow,around) {
+    if(!around) return messageRows(store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official,
+      sticker.sticker_id AS stickerId
       FROM messages m JOIN users u ON u.id=m.uid
-      WHERE m.room=? AND m.deleted IS NULL ORDER BY m.id DESC LIMIT 100`,shadow,room).reverse()
-      .map(row=>({...row,official:!!row.official}));
+      LEFT JOIN message_stickers sticker ON sticker.mid=m.id
+      WHERE m.room=? AND m.deleted IS NULL ORDER BY m.id DESC LIMIT 100`,shadow,room).reverse());
+    const before=store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official,sticker.sticker_id AS stickerId
+      FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN message_stickers sticker ON sticker.mid=m.id
+      WHERE m.room=? AND m.deleted IS NULL AND m.id<=?
+      ORDER BY m.id DESC LIMIT 30`,shadow,room,around).reverse();
+    const after=store.all(`SELECT m.id,m.body,m.at,u.name,m.uid=? AS official,sticker.sticker_id AS stickerId
+      FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN message_stickers sticker ON sticker.mid=m.id
+      WHERE m.room=? AND m.deleted IS NULL AND m.id>?
+      ORDER BY m.id LIMIT 30`,shadow,room,around);
+    return messageRows([...before,...after]);
   }
   function currentAgain(req,expected,requireThat) {
     const current=operatorFor(req);
     requireThat(current?.id===expected,401,'運営画面へ再度ログインしてください。');
     return current;
+  }
+  function conversationStillAuthorized(req,expected,account,room,writable=false) {
+    if(operatorFor(req)?.id!==expected) return false;
+    if(writable && businessAccountMode(store,account)!=='chat') return false;
+    const access=membership(account,expected);
+    const linked=store.get(`SELECT 1 FROM operator_threads WHERE account=? AND room=?
+      UNION ALL SELECT 1 FROM operator_groups WHERE account=? AND room=? LIMIT 1`,account,room,account,room);
+    return !!(access && linked && store.get('SELECT 1 FROM members WHERE room=? AND uid=?',room,access.shadow_uid));
   }
   async function seedDemo(req,res) {
     let operator=store.get("SELECT id FROM operator_users WHERE email='demo@towanote.local'");
@@ -178,8 +213,35 @@ export function createOperations({
     issueSession(req,res,operator.id);
   }
 
+  function ensureOfficialThread(account,member) {
+    let thread=store.get('SELECT room FROM operator_threads WHERE account=? AND member=?',account.id,member);
+    let greeting=null;
+    if(!thread) {
+      const pair=[account.shadow_uid,member].sort().join(':');
+      const candidate=randomUUID();
+      store.transaction(()=>{
+        const linked=store.get('SELECT room FROM operator_threads WHERE account=? AND member=?',account.id,member);
+        if(linked) return;
+        const existing=store.get('SELECT id FROM rooms WHERE pair=?',pair);
+        const room=existing?.id||candidate;
+        if(!existing) {
+          store.run("INSERT INTO rooms(id,kind,title,pair,created) VALUES (?,'dm','',?,?)",
+            room,pair,Date.now());
+          store.run('INSERT INTO members(room,uid) VALUES (?,?),(?,?)',
+            room,account.shadow_uid,room,member);
+        }
+        store.run('INSERT INTO operator_threads VALUES (?,?,?,?)',account.id,member,room,Date.now());
+        greeting=businessSettings?.greetNewThread?.({
+          account:account.id,member,room,uid:account.shadow_uid
+        }) || null;
+      });
+      thread=store.get('SELECT room FROM operator_threads WHERE account=? AND member=?',account.id,member);
+    }
+    return {room:thread.room,greeting};
+  }
+
   async function route(context) {
-    const {path,method,req,res,input,requireThat,json,throttle,notify,postMessage}=context;
+    const {path,url,method,req,res,input,requireThat,json,throttle,notify,postMessage,publishMessages}=context;
     if(!path.startsWith('/api/manage/')) return false;
     if(path==='/api/manage/session'&&method==='GET') {
       const operator=operatorFor(req);
@@ -196,6 +258,8 @@ export function createOperations({
     if(path==='/api/manage/demo'&&method==='POST') {
       requireThat(demo,404,'この操作は利用できません。');
       throttle('operator-demo:'+req.socket.remoteAddress,20);
+      const credentials=await input(req);
+      requireThat(credentials?.username==='admin'&&credentials.password==='0000',401,'ユーザー名またはパスワードを確認してください。');
       await seedDemo(req,res);
       json(res,200,{ok:true});
       return true;
@@ -206,8 +270,11 @@ export function createOperations({
       const data=await input(req);
       const invite=invitationCode(data.invite,requireThat);
       throttle('operator-invitation-code:'+sha256(invite),6);
-      requireThat(availableInvitation(invite),404,invitationError);
-      json(res,200,{ok:true});
+      const invitation=availableInvitation(invite);
+      requireThat(invitation,404,invitationError);
+      json(res,200,invitation.kind==='business-owner'?{
+        ok:true,kind:'business-owner',businessName:invitation.businessName,expires:invitation.expires
+      }:{ok:true});
       return true;
     }
     if(path==='/api/manage/register'&&method==='POST') {
@@ -218,27 +285,43 @@ export function createOperations({
       throttle('operator-register-email:'+sha256(email),5);
       const password=cleanPassword(data.password,requireThat);
       const invite=invitationCode(data.invite,requireThat);
-      requireThat(availableInvitation(invite),403,invitationError);
+      const available=availableInvitation(invite);
+      requireThat(available,403,invitationError);
       const salt=randomBytes(18).toString('base64url');
       const digest=await passwordHash(password,salt);
       const id=randomUUID();
       store.transaction(()=>{
-        const first=!store.get('SELECT 1 FROM operator_users LIMIT 1');
-        let invitation=null;
-        if(first) {
+        const current=availableInvitation(invite);
+        requireThat(current?.kind===available.kind,403,invitationError);
+        if(available.kind==='business-owner') {
+          requireThat(current.id===available.id&&current.businessName===available.businessName,403,invitationError);
+        }
+        if(available.kind==='staff') {
+          requireThat(current.account===available.account&&current.role===available.role,403,invitationError);
+        }
+        if(available.kind==='bootstrap') {
+          const first=!store.get('SELECT 1 FROM operator_users LIMIT 1');
           requireThat(!!bootstrapCode&&equal(sha256(invite),sha256(bootstrapCode)),403,
             invitationError);
-        } else {
+          requireThat(first,403,invitationError);
+        }
+        let staff=null;
+        if(available.kind==='staff') {
           const now=Date.now();
-          invitation=store.get(`UPDATE operator_invites SET used=?
+          staff=store.get(`UPDATE operator_invites SET used=?
             WHERE hash=? AND used IS NULL AND expires>? RETURNING account,role`,now,sha256(invite),now);
-          requireThat(invitation,403,invitationError);
+          requireThat(staff,403,invitationError);
         }
         requireThat(!store.get('SELECT 1 FROM operator_users WHERE email=?',email),409,
           'このメールアドレスは登録済みです。');
         store.run('INSERT INTO operator_users VALUES (?,?,?,?,?)',id,email,salt,digest,Date.now());
-        if(invitation) store.run('INSERT INTO operator_memberships VALUES (?,?,?)',
-          invitation.account,id,invitation.role);
+        if(staff) store.run('INSERT INTO operator_memberships VALUES (?,?,?)',
+          staff.account,id,staff.role);
+        if(available.kind==='business-owner') {
+          const account=randomUUID();
+          insertAccountRows(id,available.businessName,account,randomUUID());
+          siteOwnerInvites.claim(invite,{account,businessName:available.businessName},requireThat);
+        }
       });
       issueSession(req,res,id);
       json(res,201,{ok:true});
@@ -279,20 +362,74 @@ export function createOperations({
       json(res,201,{account:accountSummary(account,operator.id)});
       return true;
     }
-    const match=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})(?:\/(groups|invites|conversations)(?:\/([\w-]{1,64}))?(?:\/(invite|access))?)?$/);
+    const attachmentMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/conversations\/([\w-]{1,64})\/(uploads|attachments\/([0-9a-f-]{36}))$/);
+    if(attachmentMatch) {
+      const [,account,room,action,file]=attachmentMatch;
+      const targetRoom=conversation(account,room,operator.id,requireThat);
+      requireThat(conversationAttachments,503,'この環境では添付を利用できません。');
+      if(action==='uploads'&&method==='POST') {
+        requireThat(businessAccountMode(store,account)==='chat',409,
+          'この公式アカウントは現在、配信専用モードです。手動メッセージは送信できません。');
+        throttle('operator-upload:'+operator.id,30);
+        await conversationAttachments.upload(room,{...context,user:{id:targetRoom.shadow_uid},
+          stillAuthorized:()=>conversationStillAuthorized(req,operator.id,account,room,true)});
+        return true;
+      }
+      if(action.startsWith('attachments/')&&(method==='GET'||method==='HEAD')) {
+        if(method==='GET') throttle('operator-attachment-read:'+operator.id,240);
+        await conversationAttachments.serve(room,file,{...context,
+          stillAuthorized:()=>conversationStillAuthorized(req,operator.id,account,room)});
+        return true;
+      }
+      requireThat(false,404,'指定された操作は見つかりません。');
+    }
+    const businessMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})\/(?:campaigns|menu|assets|settings|read-settings)(?:\/|$)/);
+    if(businessMatch) {
+      const account=businessMatch[1];
+      const member=requireMembership(account,operator.id,requireThat);
+      if(path==='/api/manage/accounts/'+account+'/settings') {
+        requireThat(businessSettings?.manageRoute,503,'ビジネス設定は準備中です。');
+        const handled=await businessSettings.manageRoute({...context,account,member,operator,
+          currentAgain:()=>currentAgain(req,operator.id,requireThat)});
+        if(handled!==false) return true;
+      }
+      if(path==='/api/manage/accounts/'+account+'/read-settings') {
+        const handled=await businessReads.manageRoute({...context,account,member,operator,
+          currentAgain:()=>currentAgain(req,operator.id,requireThat)});
+        if(handled!==false) return true;
+      }
+      requireThat(business?.manageRoute,503,'ビジネス配信は準備中です。');
+      const handled=await business.manageRoute({...context,account,member,operator,
+        currentAgain:()=>currentAgain(req,operator.id,requireThat)});
+      if(handled!==false) return true;
+      requireThat(false,404,'指定された操作は見つかりません。');
+    }
+    const workflowMatch=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})(?:\/workflow|\/conversations\/[\w-]{1,64}\/(?:workflow|search))$/);
+    if(workflowMatch) {
+      const account=workflowMatch[1];
+      const member=requireMembership(account,operator.id,requireThat);
+      const handled=await workflow.manageRoute({...context,account,member,operator,
+        currentAgain:()=>currentAgain(req,operator.id,requireThat)});
+      if(handled!==false) return true;
+      requireThat(false,404,'指定された操作は見つかりません。');
+    }
+    const match=path.match(/^\/api\/manage\/accounts\/([\w-]{1,64})(?:\/(groups|invites|conversations)(?:\/([\w-]{1,64}))?(?:\/(invite|access|consult))?)?$/);
     requireThat(match,404,'指定された操作は見つかりません。');
     const [,account,resource,target,action]=match;
     const member=requireMembership(account,operator.id,requireThat);
     if(!resource&&method==='GET') {
-      const groups=store.all(`SELECT r.id,r.title,r.description,
+      const groups=workflow.decorate(account,store.all(`SELECT r.id,r.title,r.description,
         (SELECT count(*) FROM members mx JOIN users ux ON ux.id=mx.uid
           WHERE mx.room=r.id AND ux.provider<>'official') AS members,g.locked
         FROM operator_groups g JOIN rooms r ON r.id=g.room WHERE g.account=?
-        ORDER BY r.created DESC`,account).map(row=>({...row,locked:!!row.locked}));
-      const threads=store.all(`SELECT t.room AS id,u.name AS title,2 AS members,
-        coalesce((SELECT max(id) FROM messages WHERE room=t.room),0) AS latest,0 AS unread
-        FROM operator_threads t JOIN users u ON u.id=t.member
-        WHERE t.account=? ORDER BY latest DESC,t.created DESC`,account);
+        ORDER BY r.created DESC`,account).map(row=>({...row,locked:!!row.locked})));
+      const threads=workflow.decorate(account,store.all(`SELECT t.room AS id,u.name AS title,2 AS members,
+        coalesce((SELECT max(id) FROM messages WHERE room=t.room AND deleted IS NULL),0) AS latest,
+        (SELECT count(*) FROM messages m WHERE m.room=t.room AND m.uid=t.member AND m.deleted IS NULL
+          AND m.id>coalesce(seen.seen,0)) AS unread
+        FROM operator_threads t JOIN users u ON u.id=t.member JOIN operator_accounts a ON a.id=t.account
+        LEFT JOIN members seen ON seen.room=t.room AND seen.uid=a.shadow_uid
+        WHERE t.account=? ORDER BY latest DESC,t.created DESC`,account));
       json(res,200,{account:accountSummary(account,operator.id),groups,threads});
       return true;
     }
@@ -365,27 +502,90 @@ export function createOperations({
     }
     if(resource==='conversations'&&target&&!action&&method==='GET') {
       const targetRoom=conversation(account,target,operator.id,requireThat);
-      json(res,200,{rows:rowsFor(target,targetRoom.shadow_uid)});
+      const rawAround=url.searchParams.get('around');
+      let around;
+      if(rawAround!==null) {
+        requireThat(/^\d{1,16}$/.test(rawAround),400,'表示するメッセージを確認してください。');
+        around=Number(rawAround);
+        requireThat(Number.isSafeInteger(around)&&around>0,400,'表示するメッセージを確認してください。');
+        requireThat(store.get('SELECT 1 FROM messages WHERE room=? AND id=? AND deleted IS NULL',target,around),404,
+          'メッセージが見つかりません。');
+      }
+      const rows=rowsFor(target,targetRoom.shadow_uid,around);
+      conversationAttachments?.decorateRows(target,rows);
+      const readView=businessReads.operatorConversation(account,target,rows);
+      json(res,200,{...readView,mode:businessAccountMode(store,account),
+        attachmentsEnabled:!!conversationAttachments?.attachmentsEnabled,
+        attachmentMaxBytes:conversationAttachments?.attachmentMaxBytes || 0});
       return true;
     }
     if(resource==='conversations'&&target&&!action&&method==='POST') {
       const data=await input(req);
       currentAgain(req,operator.id,requireThat);
-      const body=clean(data.body,4000,requireThat,'メッセージ');
+      const sticker=data.stickerId===undefined?null:findSticker(data.stickerId);
+      requireThat(data.stickerId===undefined || sticker,400,'スタンプを選び直してください。');
+      requireThat(!sticker || data.body===undefined || data.body==='',400,
+        'スタンプの内容を変更することはできません。');
+      requireThat(sticker || data.body===undefined || typeof data.body==='string',400,'メッセージを確認してください。');
+      const body=sticker?.scene.label || (data.body || '').trim();
+      requireThat(body.length<=4000 && !body.includes('\0'),400,'メッセージは4000文字以内で入力してください。');
       const targetRoom=conversation(account,target,operator.id,requireThat);
+      assertBusinessContent(store,target,body,requireThat);
+      let quote;
+      if(data.quote!==undefined) {
+        requireThat(data.quote && typeof data.quote==='object' && !Array.isArray(data.quote) &&
+          idPattern.test(data.quote.room) && Number.isSafeInteger(data.quote.mid) && data.quote.mid>0,
+        400,'引用元のメッセージを確認してください。');
+        quote={room:data.quote.room,mid:data.quote.mid};
+      }
       requireThat(typeof postMessage==='function',503,'メッセージ送信は準備中です。');
-      const sent=await postMessage(target,targetRoom.shadow_uid,body);
-      currentAgain(req,operator.id,requireThat);
-      json(res,sent.created===false?200:201,{
-        message:{id:sent.id,body,at:sent.at||Date.now(),name:member.name,official:true}
+      const sent=await postMessage(target,targetRoom.shadow_uid,{
+        ...(sticker?{stickerId:sticker.id}:{body}),
+        ...(data.attachments===undefined?{}:{attachments:data.attachments}),
+        ...(data.request===undefined?{}:{request:data.request}),
+        ...(quote?{quote}:{})
       });
+      currentAgain(req,operator.id,requireThat);
+      conversation(account,target,operator.id,requireThat);
+      const saved=store.get(`SELECT m.body,m.at,sticker.sticker_id AS stickerId FROM messages m
+        LEFT JOIN message_stickers sticker ON sticker.mid=m.id WHERE m.id=? AND m.room=?`,sent.id,target);
+      requireThat(saved,404,'送信したメッセージを確認できませんでした。');
+      const message={id:sent.id,body:saved.body,...(saved.stickerId?{stickerId:saved.stickerId}:{}),at:saved.at,name:member.name,
+        official:true,quote:readPrivateQuote(store,sent.id)};
+      conversationAttachments?.decorateRows(target,[message]);
+      json(res,sent.created===false?200:201,{message});
+      return true;
+    }
+    if(resource==='conversations'&&target&&action==='consult'&&method==='POST') {
+      requireThat(store.get('SELECT 1 FROM operator_groups WHERE account=? AND room=?',account,target),404,
+        'グループが見つかりません。');
+      const data=await input(req);
+      requireThat(data && Number.isSafeInteger(data.message) && data.message>0,400,
+        '引用するメッセージを確認してください。');
+      currentAgain(req,operator.id,requireThat);
+      const source=store.get(`SELECT m.id,m.room,m.uid,m.body,u.name FROM messages m
+        JOIN users u ON u.id=m.uid JOIN operator_groups g ON g.room=m.room
+        JOIN members active ON active.room=m.room AND active.uid=m.uid
+        WHERE g.account=? AND g.room=? AND m.id=? AND m.deleted IS NULL AND u.provider<>'official'`,
+      account,target,data.message);
+      requireThat(source,404,'引用するメッセージが見つかりません。');
+      const accountRecord=store.get('SELECT id,shadow_uid FROM operator_accounts WHERE id=?',account);
+      requireThat(accountRecord,404,'運営アカウントが見つかりません。');
+      const thread=ensureOfficialThread(accountRecord,source.uid);
+      if(thread.greeting && typeof publishMessages==='function') {
+        await publishMessages([thread.greeting],accountRecord.shadow_uid);
+      }
+      currentAgain(req,operator.id,requireThat);
+      const clipped=[...source.body.trim()].slice(0,240).join('') || '添付のある投稿';
+      json(res,200,{room:thread.room,title:source.name,
+        quote:{room:source.room,mid:source.id,body:clipped,name:source.name}});
       return true;
     }
     requireThat(false,404,'指定された操作は見つかりません。');
   }
 
   async function memberRoute(context) {
-    const {path,method,user,json,requireThat,notify,res}=context;
+    const {path,method,user,json,requireThat,notify,publishMessages,res}=context;
     const database=store;
     if(path==='/api/official-accounts'&&method==='GET') {
       json(res,200,{accounts:database.all('SELECT id,name FROM operator_accounts ORDER BY created,name')});
@@ -396,25 +596,9 @@ export function createOperations({
     const account=database.get('SELECT id,shadow_uid FROM operator_accounts WHERE id=?',match[1]);
     requireThat(account,404,'公式アカウントが見つかりません。');
     requireThat(user.provider!=='official',403,'この操作は利用できません。');
-    let thread=database.get('SELECT room FROM operator_threads WHERE account=? AND member=?',account.id,user.id);
-    if(!thread) {
-      const pair=[account.shadow_uid,user.id].sort().join(':');
-      const candidate=randomUUID();
-      database.transaction(()=>{
-        const existing=database.get('SELECT id FROM rooms WHERE pair=?',pair);
-        const room=existing?.id||candidate;
-        if(!existing) {
-          database.run("INSERT INTO rooms(id,kind,title,pair,created) VALUES (?,'dm','',?,?)",
-            room,pair,Date.now());
-          database.run('INSERT INTO members(room,uid) VALUES (?,?),(?,?)',
-            room,account.shadow_uid,room,user.id);
-        }
-        database.run('INSERT OR IGNORE INTO operator_threads VALUES (?,?,?,?)',
-          account.id,user.id,room,Date.now());
-      });
-      thread=database.get('SELECT room FROM operator_threads WHERE account=? AND member=?',account.id,user.id);
-    }
-    notify(thread.room,user.id);
+    const thread=ensureOfficialThread(account,user.id);
+    if(thread.greeting && typeof publishMessages==='function') await publishMessages([thread.greeting],account.shadow_uid);
+    else notify(thread.room,user.id);
     json(res,200,{room:thread.room});
     return true;
   }

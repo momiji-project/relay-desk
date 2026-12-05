@@ -24,12 +24,13 @@ export function makeProviders(settings) {
 
   return {
     enabled,
-    async start(name, redirect, flow) {
+    async start(name, redirect, flow, options={}) {
       const params = new URLSearchParams({
         redirect_uri: redirect, response_type: 'code', scope: name === 'google' ? 'openid email' : 'openid',
         state: flow.state, nonce: flow.nonce, code_challenge_method: 'S256',
         code_challenge: await oidc.calculatePKCECodeChallenge(flow.verifier)
       });
+      if (name === 'google' && options.selectAccount === true) params.set('prompt','select_account');
       if (name === 'google') return oidc.buildAuthorizationUrl(await google(), params).href;
       params.set('client_id', settings.line.id);
       return lineAuth + '?' + params;
@@ -40,7 +41,8 @@ export function makeProviders(settings) {
           expectedState: flow.state, expectedNonce: flow.nonce,
           pkceCodeVerifier: flow.verifier, idTokenExpected: true
         });
-        return {sub:tokens.claims()?.sub};
+        const claims = tokens.claims();
+        return {sub:claims?.sub,email:claims?.email,email_verified:claims?.email_verified};
       }
       const credentials = settings.line;
       const token = await linePost('token', {
@@ -62,8 +64,9 @@ export function makeProviders(settings) {
 }
 
 async function linePost(endpoint, fields) {
+  // Workers supports manual redirects. Reject 3xx below before reading the response.
   const response = await fetch(lineApi + '/' + endpoint, {
-    method: 'POST', body: new URLSearchParams(fields), redirect: 'error', signal: AbortSignal.timeout(12000)
+    method: 'POST', body: new URLSearchParams(fields), redirect: 'manual', signal: AbortSignal.timeout(12000)
   });
   if (!response.ok) throw new Error('LINE rejected the request');
   return response.json();

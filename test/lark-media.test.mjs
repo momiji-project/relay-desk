@@ -27,6 +27,19 @@ test('設定が揃わない場合は無効化し、通信も参照テーブル�
   assert.equal(store.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lark_media_refs'"),undefined);
 });
 
+test('Larkのリダイレクトを追跡せず添付処理を中止する', async t => {
+  const store = new Store(':memory:','live');
+  t.after(() => store.db.close());
+  const fetchImpl = t.mock.fn(async (_url, options) => {
+    assert.equal(options.redirect,'manual');
+    return Response.redirect('https://example.invalid/',307);
+  });
+  const media = configured(store,fetchImpl);
+  await assert.rejects(media.put(randomUUID(),Buffer.from('hello'),{name:'sample.txt',type:'text/plain'}),
+    {status:502});
+  assert.equal(fetchImpl.mock.callCount(),1);
+});
+
 test('素材をBase添付へ保存し、Range読取後にアプリ所有レコードだけを削除する', async t => {
   const store = new Store(':memory:','live');
   t.after(() => store.db.close());
@@ -37,7 +50,7 @@ test('素材をBase添付へ保存し、Range読取後にアプリ所有レコ�
   const requests = [];
   const fetchImpl = async (url, options) => {
     requests.push({url:String(url),options});
-    assert.equal(options.redirect,'error');
+    assert.equal(options.redirect,'manual');
     assert.ok(options.signal instanceof AbortSignal);
     if (String(url).endsWith('/auth/v3/tenant_access_token/internal')) {
       assert.deepEqual(JSON.parse(options.body),{app_id:'cli_test',app_secret:'private-secret'});

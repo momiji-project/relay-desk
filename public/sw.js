@@ -1,17 +1,29 @@
-const cacheName = 'towanote-shell-v3';
+const cacheName = 'towanote-shell-v19';
 const safeAssets = new Set([
   '/',
   '/index.html',
   '/app.js',
   '/ui.js',
+  '/avatars.js',
+  '/attachment-formats.js',
+  '/stickers.js',
+  '/sticker-ui.js',
+  '/sticker.css',
   '/style.css',
+  '/member-chat.css',
+  '/business.css',
+  '/business-ui.js',
+  '/menu-layouts.js',
   '/manifest.webmanifest',
   '/favicon.ico',
   '/icons/apple-touch-icon.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
-  '/icons/icon-maskable-512.png'
+  '/icons/icon-maskable-512.png',
+  '/icons/animal-avatars.webp',
+  '/icons/towa-reactions.webp'
 ]);
+const stickerImage = /^\/icons\/stickers-v[34]\/[a-z-]{1,16}\/[a-z-]{1,24}\.webp$/;
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -43,18 +55,26 @@ self.addEventListener('activate', event => {
 
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.search || !safeAssets.has(url.pathname)) return;
+  const isStickerImage = stickerImage.test(url.pathname);
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.search ||
+      (!safeAssets.has(url.pathname) && !isStickerImage)) return;
+  const cachePromise = caches.open(cacheName).catch(()=>null);
+  const readCached = async () => (await cachePromise)?.match(url.pathname).catch(()=>null);
   event.respondWith((async () => {
+    if (isStickerImage) {
+      const cached = await readCached();
+      if (cached) return cached;
+    }
     try {
-      const publicRequest = new Request(url.href, {credentials: 'omit', cache: 'no-cache'});
+      const publicRequest = new Request(url.href, {credentials: 'omit', cache: isStickerImage ? 'default' : 'no-cache'});
       const response = await fetch(publicRequest);
       if (response.ok && (response.type === 'basic' || response.type === 'default')) {
-        const cache = await caches.open(cacheName);
-        await cache.put(url.pathname, response.clone());
+        const cache = await cachePromise;
+        await cache?.put(url.pathname,response.clone()).catch(()=>{});
       }
       return response;
     } catch (error) {
-      const cached = await caches.match(url.pathname);
+      const cached = await readCached();
       if (cached) return cached;
       throw error;
     }
@@ -77,10 +97,13 @@ self.addEventListener('notificationclick', event => {
   event.waitUntil((async () => {
     const home = new URL('/', self.location.origin).href;
     const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
-    const existing = windows.find(client => new URL(client.url).origin === self.location.origin);
+    const existing = windows.find(client => client.url === home);
     if (existing) {
-      if ('navigate' in existing) await existing.navigate(home);
-      return existing.focus();
+      try {
+        return await existing.focus();
+      } catch {
+        // The window may have closed since matchAll returned it.
+      }
     }
     return self.clients.openWindow(home);
   })());

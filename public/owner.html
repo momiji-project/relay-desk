@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#263925">
+  <meta name="robots" content="noindex">
+  <title>TowaNote サイト管理</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/owner.css">
+  <script type="module" src="/owner.js"></script>
+</head>
+<body>
+  <main id="owner-auth" class="owner-auth">
+    <div class="owner-auth-card">
+      <img class="owner-mark" src="/icons/icon-192.png" alt="" width="54" height="54">
+      <h1>サイト管理</h1>
+      <p id="owner-auth-info">管理画面の接続を確認しています。</p>
+      <button id="owner-login" class="owner-primary" type="button" hidden></button>
+      <p id="owner-auth-error" class="owner-error" role="alert" hidden></p>
+      <a href="/">TowaNoteへ戻る</a>
+    </div>
+  </main>
+  <div id="owner-shell" class="owner-shell" hidden>
+    <aside class="owner-rail">
+      <div class="owner-identity">
+        <img class="owner-mark" src="/icons/icon-192.png" alt="" width="42" height="42">
+        <div><b>TowaNote</b><span>サイト管理</span></div>
+      </div>
+      <nav class="owner-nav" aria-label="サイト管理の機能">
+        <button type="button" data-view="overview">概要</button>
+        <button type="button" data-view="users">利用者</button>
+        <button type="button" data-view="groups">グループ</button>
+        <button type="button" data-view="businesses">Businessアカウント</button>
+        <button type="button" data-view="reports">通報</button>
+        <button type="button" data-view="audit">操作履歴</button>
+      </nav>
+      <button id="owner-logout" type="button" class="owner-logout">ログアウト</button>
+    </aside>
+    <main class="owner-workspace">
+      <header class="owner-header">
+        <div>
+          <p id="owner-mode" class="owner-mode" hidden>テスト環境</p>
+          <h1 id="owner-title">概要</h1>
+          <p id="owner-description"></p>
+        </div>
+        <button id="owner-refresh" class="owner-secondary" type="button">最新に更新</button>
+      </header>
+      <p id="owner-status" class="owner-status" role="status" hidden></p>
+      <section id="owner-content" aria-labelledby="owner-title"></section>
+    </main>
+  </div>
+  <dialog id="owner-dialog" class="owner-dialog" aria-labelledby="owner-dialog-title">
+    <form id="owner-confirm-form">
+      <h2 id="owner-dialog-title"></h2>
+      <p id="owner-confirm-target"></p>
+      <label for="owner-reason">操作理由</label>
+      <textarea id="owner-reason" rows="3" maxlength="240" required></textarea>
+      <p id="owner-dialog-error" class="owner-error" role="alert" hidden></p>
+      <div class="owner-dialog-actions">
+        <button id="owner-cancel" type="button" class="owner-secondary">キャンセル</button>
+        <button id="owner-apply" type="submit" class="owner-primary">確定</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="owner-invite-dialog" class="owner-dialog owner-invite-dialog" aria-labelledby="owner-invite-title">
+    <form id="owner-invite-form">
+      <h2 id="owner-invite-title">Businessを招待</h2>
+      <div id="owner-invite-fields" class="owner-invite-fields">
+        <p class="owner-dialog-note">初回オーナーだけが使用できる非公開URLを発行します。URLの有効期限は48時間です。</p>
+        <label for="owner-invite-name">Business名</label>
+        <input id="owner-invite-name" type="text" maxlength="80" autocomplete="organization" required>
+        <label for="owner-invite-reason">発行理由</label>
+        <textarea id="owner-invite-reason" rows="3" maxlength="240" required></textarea>
+      </div>
+      <div id="owner-invite-result" class="owner-invite-result" hidden>
+        <p class="owner-invite-success" role="status">招待リンクを発行しました。この画面を閉じるとURLは再表示できません。</p>
+        <label for="owner-invite-url">Business招待URL</label>
+        <div class="owner-copy-row">
+          <input id="owner-invite-url" type="url" readonly>
+          <button id="owner-invite-copy" type="button" class="owner-secondary">コピー</button>
+        </div>
+        <p id="owner-invite-expiry" class="owner-dialog-note"></p>
+        <p id="owner-invite-copy-status" class="owner-dialog-note" role="status" aria-live="polite"></p>
+      </div>
+      <p id="owner-invite-error" class="owner-error" role="alert" hidden></p>
+      <div class="owner-dialog-actions">
+        <button id="owner-invite-cancel" type="button" class="owner-secondary">キャンセル</button>
+        <button id="owner-invite-submit" type="submit" class="owner-primary">招待リンクを発行</button>
+        <button id="owner-invite-close" type="button" class="owner-primary" hidden>閉じる</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

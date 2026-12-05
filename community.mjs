@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { createBusinessReads } from './business-reads.mjs';
+import { canonicalAttachmentType, attachmentFormatMessage } from './public/attachment-formats.js';
+import { validAttachmentBody } from './attachment-documents.mjs';
 
 const minute = 60_000;
 const maxUpload = 20_000_000;
-const mediaTypes = new Set(['image/png','image/jpeg','image/webp','video/mp4','video/webm','application/pdf','text/plain']);
 const ids = /^[\w-]{1,64}$/;
 const fileIds = /^[0-9a-f-]{36}$/;
 
@@ -65,21 +67,15 @@ function setLinks(store,room,mid,body) {
   store.run('DELETE FROM community_links WHERE mid=?',mid);
   for (const url of linksIn(body)) store.run('INSERT INTO community_links(room,mid,url) VALUES (?,?,?)',room,mid,url);
 }
-function validBody(type, bytes) {
-  if (type === 'image/png') return bytes.length >= 24 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
-  if (type === 'image/jpeg') return bytes.length >= 8 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-  if (type === 'image/webp') return bytes.length >= 16 && bytes.toString('ascii',0,4) === 'RIFF' && bytes.toString('ascii',8,12) === 'WEBP';
-  if (type === 'video/mp4') return bytes.length >= 16 && bytes.toString('ascii',4,8) === 'ftyp';
-  if (type === 'video/webm') return bytes.length >= 16 && bytes.subarray(0,4).equals(Buffer.from([26,69,223,163]));
-  if (type === 'application/pdf') return bytes.toString('ascii',0,5) === '%PDF-';
-  try { return !new TextDecoder('utf-8',{fatal:true}).decode(bytes).includes(String.fromCharCode(0)); }
-  catch { return false; }
-}
 function cleanName(encoded) {
   try {
     const decoded = decodeURIComponent(encoded || '').normalize('NFC');
     const filename = decoded.replaceAll(String.fromCharCode(92),'/').split('/').at(-1);
-    return Array.from(filename).filter(char => !/\p{C}/u.test(char)).join('').trim().slice(0,120);
+    const cleaned = filename.replace(/\p{C}/gu,'').trim();
+    const characters = Array.from(cleaned);
+    if (characters.length<=120) return cleaned;
+    const extension = cleaned.match(/\.[A-Za-z0-9]{1,10}$/u)?.[0] || '';
+    return characters.slice(0,120-extension.length).join('')+extension;
   } catch { return ''; }
 }
 function tokenized(value, pattern, max, requireThat) {
@@ -97,9 +93,12 @@ function byteRange(value,size,requireThat) {
   requireThat(start>=0 && start<=end && end<size,416,'この範囲は取得できません。');
   return {start,end,header:`bytes=${start}-${end}`};
 }
-export function createCommunity(store, {media, demo = false, baseUrl, articleHosts = '', now = Date.now} = {}) {
+export function createCommunity(store, {media, demo = false, baseUrl, articleHosts = '', now = Date.now,
+  uploadReadTimeoutMs = 120_000, uploadReadIdleMs = 20_000} = {}) {
   for (const statement of schema) store.run(statement);
+  const businessReads=createBusinessReads({store});
   const allowedBytes = media ? Math.min(media.maxBytes || maxUpload,maxUpload) : 0;
+  let activeUploads = 0;
   const publisherHosts = new Set(['codoc.jp','www.codoc.jp', ...articleHosts.toLowerCase().split(',').map(host=>host.trim()).filter(Boolean)]);
   const version = 'community-links-v1';
   if (!store.get('SELECT 1 FROM metadata WHERE key=?',version)) {
@@ -125,26 +124,69 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     }
   }
 
-  async function upload(room,{req,res,user,json,requireThat,stillAuthorized}) {
-    const uid = user.id;
-    requireThat(roomMember(store,room,uid),404,'この会話は表示できません。');
-    requireThat(media,503,'この環境では添付を利用できません。');
-    const type = String(req.headers['content-type'] || '').toLowerCase().split(';',1)[0].trim();
-    const name = cleanName(req.headers['x-file-name']);
-    requireThat(mediaTypes.has(type),415,'画像、MP4・WebM、PDF、テキストから選んでください。');
-    requireThat(name && (type==='text/plain' ? /\.txt$/i.test(name) : true),400,'ファイル名を確認してください。');
-    requireThat(!(Number(req.headers['content-length']) > allowedBytes),413,'添付ファイルの上限を超えています。');
+  async function upload(room,context) {
+    context.requireThat(activeUploads<2,429,'添付の処理が混み合っています。少し待ってからお試しください。');
+    activeUploads++;
+    try { return await uploadOne(room,context); }
+    finally { activeUploads--; }
+  }
+  async function uploadBody(req,requireThat) {
     let size = 0;
     const chunks = [];
+    if (!req.iterator && typeof req.body?.getReader==='function') {
+      const reader=req.body.getReader();
+      const deadline=Date.now()+uploadReadTimeoutMs;
+      let finished=false;
+      try {
+        while(true) {
+          const wait=Math.min(uploadReadIdleMs,deadline-Date.now());
+          requireThat(wait>0,408,'添付の送信に時間がかかっています。もう一度お試しください。');
+          const timedOut={};
+          let timer;
+          const read=reader.read();
+          let next;
+          try {
+            next=await Promise.race([
+              read,
+              new Promise(resolve=>{timer=setTimeout(()=>resolve(timedOut),wait);})
+            ]);
+          } finally { clearTimeout(timer); }
+          requireThat(next!==timedOut,408,'添付の送信に時間がかかっています。もう一度お試しください。');
+          if(next.done) {
+            finished=true;
+            reader.releaseLock();
+            break;
+          }
+          const part=next.value;
+          size+=part.byteLength;
+          requireThat(size<=allowedBytes,413,'添付ファイルの上限を超えています。');
+          chunks.push(Buffer.from(part.buffer,part.byteOffset,part.byteLength));
+        }
+      } finally {
+        if(!finished) void reader.cancel().catch(()=>{});
+      }
+      return {size,body:Buffer.concat(chunks)};
+    }
     for await (const part of (req.iterator ? req.iterator({destroyOnReturn:false}) : req.body || [])) {
       size += part.length;
       requireThat(size <= allowedBytes,413,'添付ファイルの上限を超えています。');
       chunks.push(part);
     }
-    const body = Buffer.concat(chunks);
+    return {size,body:Buffer.concat(chunks)};
+  }
+  async function uploadOne(room,{req,res,user,json,requireThat,stillAuthorized}) {
+    const uid = user.id;
+    requireThat(roomMember(store,room,uid),404,'この会話は表示できません。');
+    requireThat(media,503,'この環境では添付を利用できません。');
+    const name = cleanName(req.headers['x-file-name']);
+    requireThat(name,400,'ファイル名を確認してください。');
+    const type = canonicalAttachmentType(name,req.headers['content-type']);
+    requireThat(type,415,attachmentFormatMessage);
+    requireThat(!(Number(req.headers['content-length']) > allowedBytes),413,'添付ファイルの上限を超えています。');
+    const {size,body}=await uploadBody(req,requireThat);
     requireThat(stillAuthorized(),401,'サインインしてください。');
     requireThat(roomMember(store,room,uid),404,'この会話は表示できません。');
-    requireThat(size && validBody(type,body),415,'ファイルの内容を確認してください。');
+    requireThat(size && validAttachmentBody(type,body),415,'ファイルの内容を確認してください。');
     const id = randomUUID();
     const at = now();
     store.transaction(() => {
@@ -168,28 +210,24 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     } finally {
       if (!successful) {
         store.run('UPDATE community_attachments SET purge_after=? WHERE id=?',now(),id);
-        await sweep();
       }
     }
   }
-  async function raw(context) {
-    const {path,method,req,res,user,requireThat,stillAuthorized} = context;
-    const incoming = method === 'POST' && path.match(/^\/api\/rooms\/([\w-]{1,64})\/uploads$/);
-    if (incoming) {
-      await upload(incoming[1],context);
-      return true;
-    }
-    const outgoing = (method === 'GET' || method === 'HEAD') && path.match(/^\/api\/attachments\/([0-9a-f-]{36})$/);
-    if (!outgoing) return false;
-    const where = `SELECT a.id,a.room,a.name,a.type,a.size FROM community_attachments a
+  async function serveAttachment(room,id,context,{memberScoped=false}={}) {
+    const {method,req,res,user,requireThat,stillAuthorized} = context;
+    const where = memberScoped ? `SELECT a.id,a.room,a.name,a.type,a.size FROM community_attachments a
       JOIN messages m ON m.id=a.mid AND m.deleted IS NULL
       JOIN members x ON x.room=a.room AND x.uid=?
-      WHERE a.id=? AND a.ready=1 AND a.purge_after IS NULL`;
-    const item = store.get(where,user.id,outgoing[1]);
-    requireThat(item && media,404,'添付を表示できません。');
+      WHERE a.id=? AND a.ready=1 AND a.purge_after IS NULL` :
+      `SELECT a.id,a.room,a.name,a.type,a.size FROM community_attachments a
+      JOIN messages m ON m.id=a.mid AND m.deleted IS NULL
+      WHERE a.id=? AND a.room=? AND a.ready=1 AND a.purge_after IS NULL`;
+    const lookup = () => memberScoped ? store.get(where,user.id,id) : store.get(where,id,room);
+    const item = lookup();
+    requireThat(item && media && stillAuthorized(),404,'添付を表示できません。');
     const range = method==='GET' ? byteRange(req.headers.range,item.size,requireThat) : null;
     const object = method==='GET' ? await media.get(item.id,{range:range?.header}) : undefined;
-    const permitted = stillAuthorized() && store.get(where,user.id,item.id);
+    const permitted = stillAuthorized() && lookup();
     if (!permitted) await object?.body?.cancel?.().catch(()=>{});
     requireThat(permitted && (method === 'HEAD' || object),404,'添付を表示できません。');
     let body = object?.body || object;
@@ -211,8 +249,20 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     res.writeHead(partial ? 206 : 200,{
       'Content-Type':item.type, 'Content-Length':String(partial ? range.end-range.start+1 : item.size),
       'Content-Disposition':disposition+'; filename*=UTF-8'+String.fromCharCode(39,39)+filename,
-      'Cache-Control':'private, no-store', 'Cross-Origin-Resource-Policy':'same-origin',...partialHeaders
+      'Cache-Control':'private, no-store', 'Cross-Origin-Resource-Policy':'same-origin',
+      'X-Content-Type-Options':'nosniff',...partialHeaders
     }).end(body);
+  }
+  async function raw(context) {
+    const {path,method,req,res,user,requireThat,stillAuthorized} = context;
+    const incoming = method === 'POST' && path.match(/^\/api\/rooms\/([\w-]{1,64})\/uploads$/);
+    if (incoming) {
+      await upload(incoming[1],context);
+      return true;
+    }
+    const outgoing = (method === 'GET' || method === 'HEAD') && path.match(/^\/api\/attachments\/([0-9a-f-]{36})$/);
+    if (!outgoing) return false;
+    await serveAttachment(undefined,outgoing[1],context,{memberScoped:true});
     return true;
   }
   function library(room,url,requireThat) {
@@ -288,6 +338,8 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
       JOIN members x ON x.room=m.room AND x.uid=? JOIN rooms r ON r.id=m.room
       WHERE m.id=? AND m.uid=? AND m.deleted IS NULL`,user.id,mid,user.id);
     requireThat(message,404,'既読情報を表示できません。');
+    const businessPolicy=businessReads.memberPolicy(message.room,message.at);
+    if(businessPolicy?.hidden) return {kind:message.kind,count:null,people:[]};
     const consent = store.get('SELECT share_reads_since FROM users WHERE id=? AND share_reads=1',user.id);
     if (message.kind==='dm' && (!consent || message.at<consent.share_reads_since)) {
       return {kind:message.kind,count:null,people:[]};
@@ -298,10 +350,20 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     const args = [message.room,user.id,mid,message.at];
     if (message.kind==='dm') {
       const people = store.all('SELECT u.id,u.name,u.avatar '+filter,...args);
+      if(businessPolicy && store.get('SELECT 1 FROM members WHERE room=? AND uid=? AND seen>=?',
+        message.room,businessPolicy.official.id,mid) && !people.some(person=>person.id===businessPolicy.official.id)) {
+        people.push(businessPolicy.official);
+      }
       return {kind:message.kind,count:people.length || null,people};
     }
-    const count = store.get('SELECT count(*) AS n '+filter,...args).n;
-    return {kind:message.kind,count:count>=3 ? count : null,people:[]};
+    let count = store.get('SELECT count(*) AS n '+filter,...args).n;
+    const people = store.all(`SELECT u.name,u.avatar ${filter}
+      AND u.provider<>'official' AND u.share_group_read_names_since IS NOT NULL
+      AND u.share_group_read_names_since<? AND x.joined_after_mid<? ORDER BY u.name,u.id`,
+    ...args,message.at,mid);
+    if(businessPolicy && store.get('SELECT 1 FROM members WHERE room=? AND uid=? AND seen>=?',
+      message.room,businessPolicy.official.id,mid)) count++;
+    return {kind:message.kind,count:count>=3 ? count : null,people};
   }
   function articles(room,member,articleId,{method,user,data,res,json,requireThat,notify}) {
     requireThat(member.kind==='room',404,'作品案内を表示できません。');
@@ -386,32 +448,44 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
     store.run('DELETE FROM community_links WHERE mid=?',mid);
     store.run('DELETE FROM community_mentions WHERE mid=?',mid);
   }
-  function decorate({room,result}) {
+  const groups = rows => {
+    const byId = new Map();
+    for (const {mid,...row} of rows) {
+      if (!byId.has(mid)) byId.set(mid,[]);
+      byId.get(mid).push(row);
+    }
+    return byId;
+  };
+  function decorateAttachments({room,result}) {
     if (!result.rows.length) return result;
     const lo = result.rows[0].id;
     const hi = result.rows.at(-1).id;
     const assets = store.all(`SELECT id,mid,name,type,size FROM community_attachments
       WHERE room=? AND mid BETWEEN ? AND ? AND ready=1 AND purge_after IS NULL ORDER BY at,id`,room,lo,hi);
+    const files = groups(assets);
+    for (const row of result.rows) row.attachments = row.deleted ? [] : files.get(row.id) || [];
+    return result;
+  }
+  function decorate({room,result}) {
+    decorateAttachments({room,result});
+    if (!result.rows.length) return result;
+    const lo = result.rows[0].id;
+    const hi = result.rows.at(-1).id;
     const mentions = store.all(`SELECT p.mid,u.id,u.name FROM community_mentions p JOIN users u ON u.id=p.uid
       JOIN messages m ON m.id=p.mid AND m.room=? AND m.deleted IS NULL
       JOIN members x ON x.room=m.room AND x.uid=u.id
       WHERE p.mid BETWEEN ? AND ? AND u.name<>'' ORDER BY u.name`,room,lo,hi);
-    const groups = rows => {
-      const byId = new Map();
-      for (const {mid,...row} of rows) {
-        if (!byId.has(mid)) byId.set(mid,[]);
-        byId.get(mid).push(row);
-      }
-      return byId;
-    };
-    const files = groups(assets);
     const recipients = groups(mentions);
-    for (const row of result.rows) {
-      row.attachments = row.deleted ? [] : files.get(row.id) || [];
-      row.mentions = recipients.get(row.id) || [];
-    }
+    for (const row of result.rows) row.mentions = recipients.get(row.id) || [];
     return result;
   }
-  return {raw,route,preparePost,recordPost,edited,deleted,decorate,sweep,
+  const operatorAttachments = {
+    upload,
+    serve:(room,id,context)=>serveAttachment(room,id,context),
+    decorateRows:(room,rows)=>decorateAttachments({room,result:{rows}}).rows,
+    attachmentsEnabled:!!media,
+    attachmentMaxBytes:allowedBytes
+  };
+  return {raw,route,preparePost,recordPost,edited,deleted,decorate,sweep,operatorAttachments,
     sessionFlags:{attachmentsEnabled:!!media,attachmentMaxBytes:allowedBytes}};
 }

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { avatarKeys, defaultAvatar, legacyAvatarKeys } from './public/avatars.js';
+export { avatarKeys };
 
 export const schema = `
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -6,10 +8,15 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY, provider TEXT NOT NULL, subject TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0,
   avatar TEXT NOT NULL DEFAULT 'sun', share_reads INTEGER NOT NULL DEFAULT 0, share_reads_since INTEGER,
+  share_group_read_names_since INTEGER,
   profile_authored INTEGER NOT NULL DEFAULT 0, UNIQUE(provider,subject)
 );
 CREATE TABLE IF NOT EXISTS sessions (
   hash TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profile_avatars (
+  uid TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL UNIQUE, png TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires);
 CREATE TABLE IF NOT EXISTS revisions (uid TEXT PRIMARY KEY REFERENCES users(id), value INTEGER NOT NULL);
@@ -26,7 +33,8 @@ CREATE TABLE IF NOT EXISTS rooms (
 CREATE TABLE IF NOT EXISTS members (
   room TEXT NOT NULL REFERENCES rooms(id), uid TEXT NOT NULL REFERENCES users(id),
   seen INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0,
-  muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room,uid)
+  muted INTEGER NOT NULL DEFAULT 0, joined_after_mid INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(room,uid)
 );
 CREATE INDEX IF NOT EXISTS members_by_user ON members(uid,room);
 CREATE TABLE IF NOT EXISTS messages (
@@ -35,6 +43,10 @@ CREATE TABLE IF NOT EXISTS messages (
   edited INTEGER, deleted INTEGER, reply INTEGER REFERENCES messages(id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_room ON messages(room,id);
+CREATE TABLE IF NOT EXISTS message_stickers (
+  mid INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  sticker_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sends (
   room TEXT NOT NULL REFERENCES rooms(id), uid TEXT NOT NULL REFERENCES users(id),
   request TEXT NOT NULL, mid INTEGER NOT NULL REFERENCES messages(id),
@@ -68,8 +80,6 @@ CREATE TABLE IF NOT EXISTS contact_verifications (
   attempts INTEGER NOT NULL DEFAULT 0
 );`;
 
-export const avatarKeys = Object.freeze(['sun','leaf','wave','plum','sky','rose','amber','slate']);
-
 export class ChatStore {
   prepareIdentity() {
     const columns = new Set(this.all('PRAGMA table_info(users)').map(column => column.name));
@@ -77,7 +87,14 @@ export class ChatStore {
     if (addedAvatar) this.run("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT 'sun'");
     if (!columns.has('share_reads')) this.run('ALTER TABLE users ADD COLUMN share_reads INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('share_reads_since')) this.run('ALTER TABLE users ADD COLUMN share_reads_since INTEGER');
+    if (!columns.has('share_group_read_names_since')) {
+      this.run('ALTER TABLE users ADD COLUMN share_group_read_names_since INTEGER');
+    }
     if (!columns.has('profile_authored')) this.run('ALTER TABLE users ADD COLUMN profile_authored INTEGER NOT NULL DEFAULT 0');
+    const memberColumns = new Set(this.all('PRAGMA table_info(members)').map(column => column.name));
+    if (!memberColumns.has('joined_after_mid')) {
+      this.run('ALTER TABLE members ADD COLUMN joined_after_mid INTEGER NOT NULL DEFAULT 0');
+    }
     this.run(`CREATE TABLE IF NOT EXISTS private_identities (
       uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL,
       email_verified INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)`);
@@ -106,15 +123,17 @@ export class ChatStore {
       this.run(`UPDATE users SET avatar=CASE color
         WHEN 0 THEN 'sun' WHEN 1 THEN 'leaf' WHEN 2 THEN 'wave' WHEN 3 THEN 'plum'
         WHEN 4 THEN 'sky' WHEN 5 THEN 'rose' ELSE 'slate' END
-        WHERE avatar NOT IN ('sun','leaf','wave','plum','sky','rose','amber','slate') OR avatar IS NULL`);
+        WHERE avatar IS NULL OR (avatar NOT IN (${avatarKeys.map(() => '?').join(',')})
+          AND NOT EXISTS (SELECT 1 FROM profile_avatars WHERE uid=users.id AND id=users.avatar))`, ...avatarKeys);
     });
   }
   user(provider, subject) {
     const id = randomUUID();
     return this.transaction(() => {
       this.run(`INSERT OR IGNORE INTO users(id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
-        VALUES (?,?,?,'',?,'sun',0,NULL,0)`, id, provider, subject, Number.parseInt(id.slice(0, 2), 16) % 6);
-      return this.get(`SELECT id,name,avatar,share_reads,share_reads_since,profile_authored,provider
+        VALUES (?,?,?,'',?,?,0,NULL,0)`, id, provider, subject, Number.parseInt(id.slice(0, 2), 16) % 6, defaultAvatar);
+      return this.get(`SELECT id,name,avatar,share_reads,share_reads_since,share_group_read_names_since,
+        profile_authored,provider
         FROM users WHERE provider=? AND subject=?`, provider, subject);
     });
   }
@@ -154,10 +173,12 @@ export class ChatStore {
   }
   messages(room, uid, before, since) {
     const results = this.all(`SELECT m.id,m.room,m.uid,m.body,m.at,m.edited,m.deleted,m.reply,
+      sticker.sticker_id AS stickerId,
       u.name,u.avatar,p.name AS reply_name,p.avatar AS reply_avatar,
       CASE WHEN ref.deleted IS NULL THEN substr(ref.body,1,120) END AS reply_body,
       EXISTS(SELECT 1 FROM pins WHERE room=m.room AND mid=m.id) AS pinned
       FROM messages m JOIN users u ON u.id=m.uid LEFT JOIN messages ref ON m.reply=ref.id AND ref.room=m.room
+      LEFT JOIN message_stickers sticker ON sticker.mid=m.id
       LEFT JOIN users p ON p.id=ref.uid WHERE m.room=? AND m.id<? AND m.id>=? ORDER BY m.id DESC LIMIT ?`,
       room, before, since || 0, 51);
     const more = results.length === 51;
@@ -186,7 +207,7 @@ export class ChatStore {
     this.transaction(() => {
       for (const [id,name,color] of people) this.run(`INSERT INTO users
         (id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
-        VALUES (?,'demo',?,?,?,?,0,NULL,1)`, id, id, name, color,avatarKeys[color]);
+        VALUES (?,'demo',?,?,?,?,0,NULL,1)`, id, id, name, color,legacyAvatarKeys[color]);
       const spaces = [
         ['general','全社連絡','全チーム共通のお知らせと、業務に関する情報共有の場。','aki',people.map(p => p[0])],
         ['project','プロジェクト推進','進捗、意思決定、レビュー依頼を共有します。','nao',['aki','nao','mina','ken']],

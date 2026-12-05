@@ -10,7 +10,10 @@
     "start": "node --env-file-if-exists=.env server.mjs",
     "demo": "node scripts/demo.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:browser": "node test/browser.mjs"
+    "test:browser": "node test/browser.mjs",
+    "test:business-browser": "node test/business-browser.mjs",
+    "test:business-features-browser": "node test/business-features-browser.mjs",
+    "test:owner-browser": "node test/owner-browser.mjs"
   },
   "dependencies": {
     "openid-client": "6.8.4",

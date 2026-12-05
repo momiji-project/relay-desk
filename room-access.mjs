@@ -34,7 +34,7 @@ function checkedPassword(value,requireThat) {
   return value;
 }
 
-export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=false}) {
+export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=false,isRoomPaused=()=>false}) {
   const origin = new URL(baseUrl).origin;
   const entryPath = publicDemo ? '/demo' : '/';
   const attempts = new Map();
@@ -99,6 +99,7 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
       WHERE a.room=? AND r.kind='room'`,room);
     requireThat(record,404,'公開ルームが見つかりません。');
     if (!store.get('SELECT 1 FROM members WHERE room=? AND uid=?',room,uid)) {
+      requireThat(!isRoomPaused(room),403,'このグループへの新規参加は一時停止中です。');
       verify(record,password,requireThat,uid,scope);
     }
     return record;
@@ -158,9 +159,10 @@ export function createRoomAccess({store,baseUrl,roomPasswordKey='',publicDemo=fa
     }
     if (action === 'join' && method === 'POST') {
       if (!record.joined) {
+        requireThat(!isRoomPaused(record.room),403,'このグループへの新規参加は一時停止中です。');
         verify(record,data?.password,requireThat,user.id,req.socket?.remoteAddress);
-        store.run(`INSERT INTO members(room,uid,seen)
-          VALUES (?,?,coalesce((SELECT max(id) FROM messages WHERE room=?),0))`,
+        store.run(`INSERT INTO members(room,uid,seen,joined_after_mid)
+          SELECT ?,?,coalesce(max(id),0),coalesce(max(id),0) FROM messages WHERE room=?`,
         record.room,user.id,record.room);
         notify(record.room,user.id);
       }

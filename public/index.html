@@ -3,20 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#7e1829">
+  <meta name="theme-color" content="#394b36">
   <meta name="description" content="招待制のチャットルームと非公開の1対1チャットを利用できるコミュニティサービスです。">
   <title>TowaNote</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/member-chat.css">
+  <link rel="stylesheet" href="/business.css">
+  <link rel="stylesheet" href="/sticker.css">
   <script type="module" src="/app.js"></script>
 </head>
-<body>
+<body class="member-page">
   <div id="login" class="login" hidden></div>
-  <div id="desk" class="desk" hidden>
+  <div id="desk" class="desk member-chat details-collapsed" hidden>
     <header class="topbar">
-      <button class="icon on-brand" id="show-nav" type="button" aria-label="会話一覧を開閉" aria-controls="sidebar" aria-expanded="true" data-icon="menu"></button>
+      <button class="icon on-brand" id="show-nav" type="button" aria-label="会話一覧を開閉" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
       <a class="brand" href="/" aria-label="TowaNote"><span class="brand-mark" aria-hidden="true"></span><span>Towa<span class="brand-light">Note</span></span></a>
       <button class="global-search" id="global-search" type="button" aria-label="メッセージを検索"><span data-icon="search"></span><span>メッセージを検索</span><kbd>⌘ K</kbd></button>
       <div class="account">
@@ -27,19 +30,18 @@
       </div>
     </header>
     <div class="workspace">
-      <aside class="sidebar" id="sidebar" aria-label="ワークスペース">
-        <div class="workspace-label"><span class="workspace-icon" data-icon="sparkles"></span><div><b>コミュニティ</b><small>話題と人がつながる場所</small></div></div>
+      <aside class="sidebar" id="sidebar" aria-label="会話一覧">
+        <div class="workspace-label"><span class="workspace-icon" data-icon="chat"></span><b>会話一覧</b></div>
         <nav class="nav-main" aria-label="ワークスペースの操作">
           <button type="button" id="explore"><span data-icon="compass"></span>公開ルームを探す</button>
-          <button type="button" id="official-contact"><span data-icon="help"></span>運営に問い合わせる</button>
         </nav>
         <nav class="nav-conversations" aria-label="会話">
-          <div class="nav-heading room-heading"><h2><span data-icon="hash"></span>公開ルーム</h2><button type="button" class="icon" id="create-room" aria-label="公開ルームを作成" data-icon="plus"></button></div>
+          <div class="nav-heading room-heading"><h2><span data-icon="hash"></span>グループ</h2><button type="button" class="icon" id="create-room" aria-label="公開ルームを作成" data-icon="plus"></button></div>
           <div id="room-list" class="nav-list"></div>
-          <div class="nav-heading dm-heading"><h2><span data-icon="lock"></span>ダイレクトメッセージ</h2><button id="start-dm" type="button" class="icon" aria-label="ダイレクトメッセージを開始" data-icon="plus"></button></div>
+          <div class="nav-heading dm-heading"><h2><span data-icon="lock"></span>1対1</h2><button id="start-dm" type="button" class="icon" aria-label="ダイレクトメッセージを開始" data-icon="plus"></button></div>
           <div id="dm-list" class="nav-list"></div>
         </nav>
-        <footer class="sidebar-foot"><span data-icon="help"></span><button id="help" type="button">使い方</button></footer>
+        <footer class="sidebar-foot"><button id="workspace-settings" type="button" aria-haspopup="dialog" aria-controls="dialog"><span data-icon="settings"></span>設定</button></footer>
       </aside>
       <main class="conversation" id="conversation">
         <header class="conversation-head" id="conversation-head"></header>
@@ -47,6 +49,7 @@
         <div class="timeline" id="timeline" role="region" tabindex="0" aria-label="会話履歴"><div id="messages"></div></div>
         <button type="button" id="latest" class="button jump-latest" hidden>↓ 最新のメッセージ</button>
         <div class="composer-area" id="composer-area" hidden>
+          <div id="business-menu-host" hidden></div>
           <form id="composer" class="composer">
             <div id="compose-mode" class="compose-mode" hidden></div>
             <div id="upload-preview" class="upload-preview" hidden></div>
@@ -54,10 +57,11 @@
             <textarea id="composer-text" name="message" rows="2" maxlength="4000"></textarea>
             <div class="compose-footer">
               <div class="compose-tools">
+                <button type="button" class="icon towa-sticker-open" id="open-stickers" aria-label="スタンプを開く" aria-haspopup="dialog" title="スタンプ"></button>
                 <button type="button" class="icon" id="emoji" aria-label="絵文字を挿入" data-icon="smile"></button>
                 <button type="button" class="icon" id="mention" aria-label="メンバーをメンション" data-icon="at"></button>
                 <button type="button" class="icon" id="attach" aria-label="画像やファイルを添付" data-icon="paperclip"></button>
-                <input id="attachment-input" class="sr-only" type="file" multiple accept="image/*,video/mp4,video/webm,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
+                <input id="attachment-input" class="sr-only" type="file" multiple accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,application/pdf,text/plain,text/csv,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
                 <span id="room-scope"></span>
               </div>
               <div class="send-tools"><small class="send-hint" id="send-hint">Enter で送信</small><button id="send" class="button primary send" type="submit"><span>送信</span><span data-icon="send"></span></button></div>
@@ -66,11 +70,15 @@
           <div class="composer-note" id="composer-note" aria-live="polite"></div>
         </div>
       </main>
-      <aside class="details" id="details" aria-label="会話の詳細"></aside>
+      <aside class="details" id="details" aria-label="会話の詳細" hidden></aside>
     </div>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-header"><h2 id="dialog-title"></h2><form method="dialog"><button type="submit" class="icon" aria-label="閉じる" data-icon="x"></button></form></div><div id="dialog-body" class="dialog-body"></div></dialog>
   <dialog id="onboarding" class="onboarding-dialog" aria-labelledby="onboarding-title"><div id="onboarding-body"></div></dialog>
+  <dialog id="avatar-dialog" class="avatar-dialog" aria-labelledby="avatar-dialog-title">
+    <div class="dialog-header"><h2 id="avatar-dialog-title">アバターを選ぶ</h2><form method="dialog"><button type="submit" class="icon" aria-label="閉じる" data-icon="x"></button></form></div>
+    <div id="avatar-dialog-body" class="dialog-body"></div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

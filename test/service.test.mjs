@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import { fixture } from './support.mjs';
 import { Store } from '../store.mjs';
 
@@ -70,7 +71,9 @@ test('運営画面の個別対応は公式窓口の問い合わせだけを表�
   assert.equal((await aki(manage+'/accounts')).status,401);
   assert.equal(Object.hasOwn((await operator(manage+'/session')).result,'bootstrap'),false);
   assert.equal((await operator(manage+'/register','POST',{email:'irrelevant@example.test',password:'synthetic passphrase',invite:'unused-production-initial-code'})).status,404);
-  assert.equal((await operator(manage+'/demo','POST',{})).status,200);
+  assert.equal((await operator(manage+'/demo','POST',{username:'admin',password:'1111'})).status,401);
+  assert.equal((await operator(manage+'/session')).result.me,null);
+  assert.equal((await operator(manage+'/demo','POST',{username:'admin',password:'0000'})).status,200);
   const {result:{accounts}} = await operator(manage+'/accounts');
   assert.ok(accounts.length>=2);
   const a = accounts[0].id, b = accounts[1].id;
@@ -92,6 +95,58 @@ test('運営画面の個別対応は公式窓口の問い合わせだけを表�
   assert.ok(overview.threads.some(thread=>thread.id===room));
   assert.ok(!overview.threads.some(thread=>thread.id===personal));
   assert.ok(overview.account.members>=1);
+});
+
+test('スタンプは許可済みIDだけを本文と分離して保存し、オリジナルリアクションを共有できる',async t => {
+  const {demo} = await scenario(t);
+  const aki = await demo('aki');
+  const path = '/api/rooms/general/messages';
+  const sent = await aki(path,'POST',{stickerId:'rabbit:morning'});
+  assert.equal(sent.status,201);
+  const history = (await aki(path)).result.rows;
+  const sticker = history.find(row=>row.id===sent.result.id);
+  assert.equal(sticker.body,'おはようございます');
+  assert.equal(sticker.stickerId,'rabbit:morning');
+
+  assert.equal((await aki(path,'POST',{stickerId:'rabbit:not-found'})).status,400);
+  assert.equal((await aki(path,'POST',{stickerId:'rabbit:morning',body:'別の本文'})).status,400);
+  assert.equal((await aki(path,'POST',{stickerId:'rabbit:morning',mentions:['nao']})).status,400);
+  assert.equal((await aki('/api/messages/'+sticker.id+'/edit','PATCH',{body:'変更'})).status,409);
+  assert.equal((await aki('/api/messages/'+sticker.id+'/reaction','POST',{enabled:true,emoji:'towa-like'})).status,200);
+  assert.equal((await aki('/api/messages/'+sticker.id+'/reaction','POST',{enabled:true,emoji:'towa-unknown'})).status,400);
+  const reacted = (await aki(path)).result.rows.find(row=>row.id===sticker.id);
+  assert.deepEqual(reacted.reactions.map(item=>[item.emoji,item.count,item.mine]),[['towa-like',1,1]]);
+});
+
+test('Businessの会話でもスタンプ送信と送信番号による重複防止が成立する',async t => {
+  const {demo,makeVisitor} = await scenario(t,{operatorBootstrapCode:'unused-production-initial-code'});
+  const aki = await demo('aki');
+  const operator = makeVisitor();
+  const manage = '/api/manage';
+  assert.equal((await operator(manage+'/demo','POST',{username:'admin',password:'0000'})).status,200);
+  const {result:{accounts}} = await operator(manage+'/accounts');
+  const account = accounts[0].id;
+  const {result:{room}} = await aki('/api/official-accounts/'+account+'/contact','POST',{});
+  const conversation = manage+'/accounts/'+account+'/conversations/'+room;
+  const request = '01234567-89ab-4def-8123-456789abcdef';
+  const first = await operator(conversation,'POST',{stickerId:'cat:thanks',request});
+  assert.equal(first.status,201);
+  assert.equal(first.result.message.body,'ありがとうございます');
+  assert.equal(first.result.message.stickerId,'cat:thanks');
+  const duplicate = await operator(conversation,'POST',{stickerId:'cat:happy',request});
+  assert.equal(duplicate.status,200);
+  assert.equal(duplicate.result.message.id,first.result.message.id);
+  assert.equal(duplicate.result.message.stickerId,'cat:thanks');
+  assert.equal(duplicate.result.message.at,first.result.message.at);
+  const rows = (await operator(conversation)).result.rows.filter(row=>row.id===first.result.message.id);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].stickerId,'cat:thanks');
+  const memberRows = (await aki('/api/rooms/'+room+'/messages')).result.rows;
+  assert.equal(memberRows.find(row=>row.id===first.result.message.id).stickerId,'cat:thanks');
+  assert.equal((await operator(manage+'/accounts/'+account+'/workflow','PATCH',{
+    terms:[{term:'ありがとう',scope:'direct'}]
+  })).status,200);
+  assert.equal((await operator(conversation,'POST',{stickerId:'cat:thanks'})).status,400);
 });
 
 test('公開ルームの発見、参加後の履歴、退出後のアクセス範囲',async t => {
@@ -207,6 +262,68 @@ test('旧版で取り込まれたログインメールは連絡先確認に使�
   assert.equal(currentContact.verified_at,past);
 });
 
+test('動物アバターと旧アバターの両方がデータベース再初期化後も維持される',t=>{
+  const store = new Store(':memory:','live');
+  t.after(()=>store.db.close());
+  const modern = store.user('google','animal-profile');
+  const legacy = store.user('google','legacy-profile');
+  assert.equal(modern.avatar,'rabbit');
+  store.run('UPDATE users SET avatar=? WHERE id=?','capybara',modern.id);
+  store.run('UPDATE users SET avatar=? WHERE id=?','leaf',legacy.id);
+  store.prepareIdentity();
+  assert.equal(store.user('google','animal-profile').avatar,'capybara');
+  assert.equal(store.user('google','legacy-profile').avatar,'leaf');
+  const customId = 'custom-'+'a'.repeat(32);
+  store.run('INSERT INTO profile_avatars VALUES (?,?,?)',modern.id,customId,'test');
+  store.run('UPDATE users SET avatar=? WHERE id=?',customId,modern.id);
+  store.prepareIdentity();
+  assert.equal(store.user('google','animal-profile').avatar,customId);
+});
+
+test('画像アバターはログインした利用者に配信し、他人は設定できず、切替時に旧画像が消える',async t=>{
+  const {demo,makeVisitor} = await scenario(t);
+  const [aki,nao] = await Promise.all([demo('aki'),demo('nao')]);
+  const chunk = (type, data) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    const contents = Buffer.concat([Buffer.from(type),data]);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(contents));
+    return Buffer.concat([size,contents,checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(128,0);
+  header.writeUInt32BE(128,4);
+  header[8]=8;
+  header[9]=6;
+  const png = Buffer.concat([
+    Buffer.from([137,80,78,71,13,10,26,10]),
+    chunk('IHDR',header),chunk('tEXt',Buffer.from('Comment\0testing-placeholder')),
+    chunk('IDAT',deflateSync(Buffer.alloc((1+128*4)*128))),chunk('IEND',Buffer.alloc(0))
+  ]).toString('base64');
+  const member = {name:'秋山 玲奈',avatar:'rabbit'};
+  const stored = await aki('/api/profile','PATCH',{...member,avatarImage:png});
+  assert.equal(stored.status,200);
+  const avatar = stored.result.avatar;
+  const path = '/api/avatars/'+avatar;
+  assert.match(avatar,/^custom-[0-9a-f]{32}$/);
+  assert.equal((await makeVisitor()(path)).status,401);
+  const readable = await nao(path);
+  assert.equal(readable.status,200);
+  assert.equal(readable.headers.get('content-type'),'image/png');
+  assert.equal(readable.headers.get('vary'),'Cookie');
+  assert(!readable.result.includes('testing-placeholder'));
+  assert.equal((await nao('/api/profile','PATCH',{name:'田中 直樹',avatar})).status,400);
+  assert.equal((await aki('/api/profile','PATCH',{...member,avatarImage:'broken'})).status,400);
+  assert.equal((await aki('/api/profile','PATCH',{...member,avatar})).result.avatar,avatar);
+  const replacement = await aki('/api/profile','PATCH',{...member,avatarImage:png});
+  assert.equal(replacement.status,200);
+  assert.notEqual(replacement.result.avatar,avatar);
+  assert.equal((await nao(path)).status,404);
+  assert.equal((await aki('/api/profile','PATCH',member)).result.avatar,'rabbit');
+  assert.equal((await nao('/api/avatars/'+replacement.result.avatar)).status,404);
+});
+
 test('DM添付、リンク、メンション、私用メモと共有タスクの境界',async t => {
   const {demo} = await scenario(t);
   const [aki,nao,mina] = await Promise.all(['aki','nao','mina'].map(demo));
@@ -259,6 +376,69 @@ test('既読共有はDMの相互同意後のみ。公開ルームでは個別の
   const roomMessage = (await aki('/api/rooms/general/messages','POST',{body:'公開会話の確認'})).result.id;
   await nao('/api/rooms/general/seen','POST',{id:roomMessage});
   assert.deepEqual((await aki(read(roomMessage))).result,{kind:'room',count:null,people:[]});
+});
+
+test('グループ既読者名は明示同意後の自分の投稿だけに表示し、同意の撤回と退出を直ちに反映する',async t => {
+  const {demo} = await scenario(t);
+  const [aki,nao,mina] = await Promise.all(['aki','nao','mina'].map(demo));
+  const read = mid => '/api/messages/'+mid+'/receipts';
+  const room = '/api/rooms/general';
+  const profiles = new Map();
+  for (const [id,req] of [['nao',nao],['mina',mina]]) {
+    profiles.set(id,(await req('/api/profile')).result);
+  }
+  const update = (req,id,settings) => {
+    const profile=profiles.get(id);
+    return req('/api/profile','PATCH',{name:profile.name,avatar:profile.avatar,...settings});
+  };
+  assert.equal(profiles.get('nao').shareGroupReadNames,false);
+  assert.equal((await update(nao,'nao',{shareGroupReadNames:'yes'})).status,400);
+
+  const old = (await aki(room+'/messages','POST',{body:'既読者名の同意前'})).result.id;
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const enabled = await update(nao,'nao',{shareReads:true,shareGroupReadNames:true});
+  assert.equal(enabled.status,200);
+  assert.equal(enabled.result.shareGroupReadNames,true);
+  assert.equal((await update(nao,'nao',{shareReads:true})).result.shareGroupReadNames,true);
+  for (const [req,id] of [[mina,'mina']]) {
+    assert.equal((await update(req,id,{shareReads:true,shareGroupReadNames:false})).status,200);
+  }
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const current = (await aki(room+'/messages','POST',{body:'既読者名の同意後'})).result.id;
+  for (const req of [nao,mina]) await req(room+'/seen','POST',{id:current});
+
+  assert.deepEqual((await aki(read(old))).result,{kind:'room',count:null,people:[]});
+  const visible = (await aki(read(current))).result;
+  assert.equal(visible.count,null);
+  assert.deepEqual(visible.people,[{name:profiles.get('nao').name,avatar:profiles.get('nao').avatar}]);
+  assert.equal(Object.hasOwn(visible.people[0],'id'),false);
+  assert.equal((await nao(read(current))).status,404);
+
+  const disabled = await update(nao,'nao',{shareGroupReadNames:false});
+  assert.equal(disabled.result.shareReads,true);
+  assert.equal(disabled.result.shareGroupReadNames,false);
+  assert.deepEqual((await aki(read(current))).result.people,[]);
+  assert.equal((await update(nao,'nao',{shareGroupReadNames:true})).result.shareGroupReadNames,true);
+  assert.deepEqual((await aki(read(current))).result.people,[]);
+
+  await new Promise(resolve=>setTimeout(resolve,5));
+  const latest = (await aki(room+'/messages','POST',{body:'再同意後の投稿'})).result.id;
+  await nao(room+'/seen','POST',{id:latest});
+  assert.deepEqual((await aki(read(latest))).result.people,
+    [{name:profiles.get('nao').name,avatar:profiles.get('nao').avatar}]);
+  assert.equal((await nao(room+'/leave','POST')).status,200);
+  assert.deepEqual((await aki(read(latest))).result.people,[]);
+
+  assert.equal((await nao(room+'/join','POST')).status,200);
+  assert.deepEqual((await aki(read(latest))).result.people,[]);
+  const afterRejoin = (await aki(room+'/messages','POST',{body:'再参加後の投稿'})).result.id;
+  assert.deepEqual((await aki(read(afterRejoin))).result.people,[]);
+  await nao(room+'/seen','POST',{id:afterRejoin});
+  assert.deepEqual((await aki(read(afterRejoin))).result.people,
+    [{name:profiles.get('nao').name,avatar:profiles.get('nao').avatar}]);
+  const parentDisabled = await update(nao,'nao',{shareReads:false,shareGroupReadNames:true});
+  assert.equal(parentDisabled.result.shareReads,false);
+  assert.equal(parentDisabled.result.shareGroupReadNames,false);
 });
 
 test('作品案内はルーム管理者が許可済み外部URLを登録・撤回できる',async t => {

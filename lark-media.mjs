@@ -120,7 +120,7 @@ export function makeLarkMedia({
   async function request(url, options, timeout) {
     try {
       return await fetchImpl(url,{
-        ...options, redirect:'error', signal:AbortSignal.timeout(timeout)
+        ...options, redirect:'manual', signal:AbortSignal.timeout(timeout)
       });
     } catch {
       throw problem(503,'外部ストレージは一時的に利用できません。');

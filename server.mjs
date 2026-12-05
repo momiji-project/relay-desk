@@ -6,17 +6,31 @@ import { dirname, resolve } from 'node:path';
 import { Store } from './store.mjs';
 import { createApi } from './api.mjs';
 import { createCommunity } from './community.mjs';
+import { createBusiness } from './business.mjs';
 import { makeMailer } from './delivery.mjs';
 import { createNotifications, notificationSchema } from './notifications.mjs';
+import { stickerCharacters, stickerImagePath, stickerScenes } from './public/stickers.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const files = new Map([
   ['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],
   ['/ui.js',['ui.js','text/javascript']], ['/style.css',['style.css','text/css']],
+  ['/member-chat.css',['member-chat.css','text/css']],
+  ['/avatars.js',['avatars.js','text/javascript']],
+  ['/attachment-formats.js',['attachment-formats.js','text/javascript']],
+  ['/stickers.js',['stickers.js','text/javascript']],
+  ['/sticker-ui.js',['sticker-ui.js','text/javascript']],
+  ['/sticker.css',['sticker.css','text/css']],
   ['/manifest.webmanifest',['manifest.webmanifest','application/manifest+json']],
   ['/sw.js',['sw.js','text/javascript']],
   ['/manage',['manage.html','text/html']], ['/manage/',['manage.html','text/html']],
+  ['/owner',['owner.html','text/html']], ['/owner/',['owner.html','text/html']],
+  ['/owner.js',['owner.js','text/javascript']], ['/owner.css',['owner.css','text/css']],
   ['/manage.js',['manage.js','text/javascript']], ['/manage.css',['manage.css','text/css']],
+  ['/business-ui.js',['business-ui.js','text/javascript']],
+  ['/business-console.js',['business-console.js','text/javascript']],
+  ['/menu-layouts.js',['menu-layouts.js','text/javascript']],
+  ['/business.css',['business.css','text/css']],
   ['/privacy',['privacy.html','text/html']], ['/terms',['terms.html','text/html']],
   ['/policy.css',['policy.css','text/css']],
   ['/demo-article',['demo-article.html','text/html']],
@@ -24,8 +38,21 @@ const files = new Map([
   ['/icons/apple-touch-icon.png',['icons/apple-touch-icon.png','image/png']],
   ['/icons/icon-maskable-512.png',['icons/icon-maskable-512.png','image/png']],
   ['/icons/icon-192.png',['icons/icon-192.png','image/png']],
+  ['/icons/animal-avatars.webp',['icons/animal-avatars.webp','image/webp']],
+  ['/icons/towa-reactions.webp',['icons/towa-reactions.webp','image/webp']],
+  ['/icons/towa-sticker-cast.webp',['icons/towa-sticker-cast.webp','image/webp']],
+  ['/icons/towa-sticker-lettering.webp',['icons/towa-sticker-lettering.webp','image/webp']],
+  ['/icons/towa-sticker-scenes.webp',['icons/towa-sticker-scenes.webp','image/webp']],
   ['/icons/icon-512.png',['icons/icon-512.png','image/png']]
 ]);
+for (const {id} of stickerCharacters) {
+  for (const scene of stickerScenes) {
+    const asset = 'icons/stickers-v3/'+id+'/'+scene.id+'.webp';
+    files.set('/'+asset,[asset,'image/webp']);
+    const imagePath = stickerImagePath(id,scene.id);
+    if (!files.has(imagePath)) files.set(imagePath,[imagePath.slice(1),'image/webp']);
+  }
+}
 
 function mediaFor(file) {
   if (file === ':memory:') {
@@ -47,13 +74,50 @@ function mediaFor(file) {
 export function createApp({dbFile,baseUrl,demo=false,media,extensions=[],sendMail,vapid,articleHosts,...options}) {
   const store = new Store(dbFile,demo?'demo':'live');
   store.db.exec(notificationSchema);
-  const community = createCommunity(store,{media:media===false ? null : media || mediaFor(dbFile),demo,baseUrl,articleHosts});
+  const assetMedia = media===false ? null : media || mediaFor(dbFile);
+  const community = createCommunity(store,{media:assetMedia,demo,baseUrl,articleHosts});
+  const business = createBusiness({store,media:assetMedia,demo});
   const delivery = createNotifications({store,baseUrl,sendMail,vapid});
-  const api = createApi({store,baseUrl,demo,sendMail,extensions:[community,delivery.extension,...extensions],...options});
+  const api = createApi({store,baseUrl,demo,sendMail,business,conversationAttachments:community.operatorAttachments,
+    extensions:[community,delivery.extension,...extensions],...options});
+  let scheduleTimer = null;
+  let scheduleRunning = false;
+  let scheduleRetryAt = 0;
+  let scheduleClosed = false;
+  function armSchedule() {
+    if (scheduleClosed) return;
+    if (scheduleTimer) clearTimeout(scheduleTimer);
+    scheduleTimer = null;
+    const at = business.nextScheduledAt();
+    if (at === null) return;
+    const delay = Math.max(0,Math.min(Math.max(at,scheduleRetryAt)-Date.now(),2_147_000_000));
+    scheduleTimer = setTimeout(async()=>{
+      if (scheduleClosed) return;
+      if (scheduleRunning) return armSchedule();
+      scheduleRunning = true;
+      try { await business.runDue(); scheduleRetryAt = 0; }
+      catch (error) {
+        scheduleRetryAt = Date.now()+60_000;
+        console.error('予約配信の実行に失敗しました',error?.name || 'Error');
+      }
+      finally {
+        scheduleRunning = false;
+        if (!scheduleClosed) armSchedule();
+      }
+    },delay);
+    scheduleTimer.unref();
+  }
+  business.setScheduler(armSchedule);
+  void business.runDue().catch(error=>{
+    scheduleRetryAt = Date.now()+60_000;
+    console.error('予約配信の復旧に失敗しました',error?.name || 'Error');
+  })
+    .finally(armSchedule);
   const base = new URL(baseUrl);
   const housekeeping = setInterval(() => {
     api.sweep();
     void community.sweep();
+    void business.sweep();
   },20_000);
   housekeeping.unref();
   const server = createServer({requestTimeout:30000,headersTimeout:12000},(req,res) => {
@@ -75,7 +139,9 @@ export function createApp({dbFile,baseUrl,demo=false,media,extensions=[],sendMai
     void api.handle(req,res);
   });
   server.on('close',() => {
+    scheduleClosed = true;
     clearInterval(housekeeping);
+    if (scheduleTimer) clearTimeout(scheduleTimer);
     store.db.close();
   });
   return server;
@@ -97,9 +163,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   createApp({dbFile:resolve(data,'relay.sqlite'),baseUrl,demo,workspaceCode:process.env.WORKSPACE_ACCESS_CODE?.trim(),
     operatorBootstrapCode:process.env.OPERATOR_BOOTSTRAP_CODE,
     roomPasswordKey:process.env.ROOM_PASSWORD_KEY,
+    siteOwnerEmail:process.env.SITE_OWNER_EMAIL,
     smsSettings:{accountSid:process.env.TWILIO_ACCOUNT_SID,authToken:process.env.TWILIO_AUTH_TOKEN,
       serviceSid:process.env.TWILIO_VERIFY_SERVICE_SID,subjectKey:process.env.SMS_SUBJECT_KEY},
-    emailSettings:{apiKey:process.env.FIREBASE_AUTH_API_KEY,pilot:process.env.PILOT_EMAIL_LOGIN},
+    emailSettings:{apiKey:process.env.FIREBASE_AUTH_API_KEY,pilot:process.env.PILOT_EMAIL_LOGIN,codeKey:process.env.EMAIL_AUTH_ID_KEY},
     settings,sendMail:sendMail || undefined,contactCodeKey:process.env.CONTACT_CODE_KEY,articleHosts:process.env.SUBSCRIPTION_HOSTS,
     vapid:{subject:process.env.VAPID_SUBJECT,publicKey:process.env.VAPID_PUBLIC_KEY,privateKey:process.env.VAPID_PRIVATE_KEY}})
     .listen(port,host,() => console.log('TowaNote  ' + baseUrl));

@@ -3,26 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#7e1829">
+  <meta name="theme-color" content="#394b36">
+  <meta name="robots" content="noindex">
   <meta name="description" content="TowaNoteの運営アカウント、グループ、公式個別対応を管理します。">
-  <title>運営管理 | TowaNote</title>
+  <title>TowaNote Business</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="stylesheet" href="/manage.css">
+  <link rel="stylesheet" href="/business.css">
+  <link rel="stylesheet" href="/sticker.css">
   <script type="module" src="/manage.js"></script>
 </head>
 <body>
   <div id="auth" class="auth-shell" hidden>
     <section class="auth-brand" aria-labelledby="auth-brand-title">
       <a class="brand" href="/" aria-label="TowaNote"><span class="brand-mark" aria-hidden="true"></span><span>Towa<i>Note</i></span></a>
-      <div><p class="eyebrow">OPERATOR CONSOLE</p><h1 id="auth-brand-title">会話の場を、<br>丁寧に運営する。</h1><p>運営アカウントごとにグループと公式個別対応を整理できます。</p></div>
+      <div><h1 id="auth-brand-title">TowaNote Business</h1><p>運営アカウントごとにグループと公式個別対応を管理できます。</p></div>
       <p class="auth-privacy"><span aria-hidden="true">◇</span>一般ユーザー同士のダイレクトメッセージは管理画面に表示されません。</p>
     </section>
     <main class="auth-main">
       <section class="auth-card" aria-labelledby="auth-title">
-        <p class="eyebrow">TOWANOTE MANAGE</p><h2 id="auth-title">運営者ログイン</h2>
+        <h2 id="auth-title">運営者ログイン</h2>
         <p id="auth-description">運営者として登録したメールアドレスでログインします。</p>
         <form id="auth-form" class="stack">
-          <label>メールアドレス<input id="auth-email" type="email" autocomplete="email" maxlength="254" required></label>
+          <label><span id="auth-email-label">メールアドレス</span><input id="auth-email" type="email" autocomplete="username" maxlength="254" required></label>
           <label>パスワード<input id="auth-password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required></label>
           <button id="auth-submit" class="primary-button" type="submit">ログイン</button>
         </form>
@@ -36,8 +39,8 @@
             <button id="invite-cancel" class="text-button" type="button">登録せずログインへ戻る</button>
           </form>
         </section>
-        <div id="demo-start" class="demo-start" hidden><span>公開体験版</span><button id="demo-login" type="button">運営画面を体験する</button></div>
         <p id="auth-error" class="error-message" role="alert" hidden></p>
+        <a class="test-login" id="test-login" href="/demo/manage" hidden>テスト用ログインはこちら</a>
         <a class="member-link" href="/">一般ユーザー用チャットへ戻る</a>
       </section>
     </main>
@@ -45,8 +48,7 @@
   <div id="console" class="console" hidden>
     <header class="topbar">
       <button id="mobile-menu" class="icon-button mobile-only" type="button" aria-label="運営アカウント一覧を開閉" aria-controls="account-rail" aria-expanded="false">☰</button>
-      <a class="brand" href="/" aria-label="TowaNote"><span class="brand-mark" aria-hidden="true"></span><span>Towa<i>Note</i></span></a>
-      <span class="console-label">運営管理</span>
+      <a class="brand" href="/" aria-label="TowaNote Business"><span class="brand-mark" aria-hidden="true"></span><span>Towa<i>Note</i> Business</span></a>
       <div class="operator"><span id="operator-email"></span><button id="logout" type="button">ログアウト</button></div>
     </header>
     <div class="console-grid">
@@ -66,6 +68,9 @@
             <button type="button" data-view="groups" aria-current="page"><span>グループ</span><b id="group-count">0</b></button>
             <button type="button" data-view="threads"><span>公式個別対応</span><b id="thread-count">0</b></button>
             <button type="button" data-view="members"><span>登録人数</span><b id="member-count">0</b></button>
+            <button type="button" data-view="campaigns">配信</button>
+            <button type="button" data-view="menu">リッチメニュー</button>
+            <button type="button" data-view="settings">応答設定</button>
           </nav>
           <section id="content" class="content" aria-live="polite"></section>
         </div>

@@ -1,0 +1,217 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture } from './support.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../store.mjs';
+import { createBusiness } from '../business.mjs';
+
+function browser(url) {
+  const jar = new Map();
+  return async (route,method='GET',body,extra={}) => {
+    const headers = {cookie:[...jar].map(([key,value])=>key+'='+value).join('; '),...extra};
+    if (method !== 'GET') headers.Origin = url;
+    if (body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    const payload = headers['Content-Type'] === 'application/json' ? JSON.stringify(body) : body;
+    const response = await fetch(url+route,{method,headers,body:payload,redirect:'manual'});
+    for (const cookie of response.headers.getSetCookie()) {
+      const [name,value] = cookie.split(';')[0].split('=');
+      if (value) jar.set(name,value); else jar.delete(name);
+    }
+    const type = response.headers.get('content-type') || '';
+    const result = type.includes('json') ? await response.json() : Buffer.from(await response.arrayBuffer());
+    return {status:response.status,result,headers:response.headers};
+  };
+}
+
+async function scenario(t,options) {
+  const {url,stop} = await fixture(options);
+  t.after(stop);
+  const makeVisitor = () => browser(url);
+  const demo = async id => {
+    const request = makeVisitor();
+    assert.equal((await request('/api/demo','POST',{id})).status,200);
+    return request;
+  };
+  const operator = makeVisitor();
+  assert.equal((await operator('/api/manage/demo','POST',{username:'admin',password:'0000'})).status,200);
+  const accounts = (await operator('/api/manage/accounts')).result.accounts;
+  return {url,operator,account:accounts[0].id,demo,makeVisitor};
+}
+
+test('配信確認は対象集合に固定され、購読停止後の古い確認では送信しない',async t => {
+  const {operator,account,demo} = await scenario(t);
+  const [aki,nao] = await Promise.all([demo('aki'),demo('nao')]);
+  const contact = request => request('/api/official-accounts/'+account+'/contact','POST',{});
+  const first = (await contact(aki)).result.room;
+  const second = (await contact(nao)).result.room;
+  assert.equal((await aki('/api/inbox')).result.find(row=>row.id===first).business,true);
+  assert.equal((await nao('/api/inbox')).result.find(row=>row.id===second).business,true);
+
+  const endpoint = '/api/manage/accounts/'+account+'/campaigns';
+  const draft = await operator(endpoint,'POST',{
+    body:'配信テスト',card:{url:'https://example.test/notice',label:'詳細を見る',image:'',alt:''},
+    audience:{kind:'all-direct'}
+  });
+  assert.equal(draft.status,201);
+  const id = draft.result.campaign.id;
+  const preview = await operator(endpoint+'/'+id+'/preview','POST');
+  assert.equal(preview.result.count,2);
+  assert.deepEqual(preview.result.rooms.map(room=>room.id).sort(),[first,second].sort());
+
+  const menu = '/api/rooms/'+second+'/business-menu';
+  assert.deepEqual((await nao(menu)).result.items,[]);
+  assert.equal((await nao(menu)).result.subscribed,true);
+  assert.equal((await nao(menu,'PATCH',{subscribed:false})).result.subscribed,false);
+  assert.equal((await operator(endpoint+'/'+id+'/send','POST',{token:preview.result.token})).status,409);
+  const fresh = await operator(endpoint+'/'+id+'/preview','POST');
+  assert.equal(fresh.result.count,1);
+  const sent = await operator(endpoint+'/'+id+'/send','POST',{token:fresh.result.token});
+  assert.equal(sent.result.campaign.status,'sent');
+  assert.equal(sent.result.campaign.count,1);
+  assert.deepEqual((await operator(endpoint+'/'+id+'/send','POST',{token:fresh.result.token})).result,sent.result);
+
+  const firstHistory = (await aki('/api/rooms/'+first+'/messages')).result.rows;
+  assert.equal(firstHistory.filter(row=>row.business?.campaign===id).length,1);
+  assert.equal(firstHistory.find(row=>row.business?.campaign===id).business.card.url,'https://example.test/notice');
+  assert.equal((await nao('/api/rooms/'+second+'/messages')).result.rows.some(row=>row.business?.campaign===id),false);
+  const listing = (await operator(endpoint)).result;
+  assert.equal(listing.historyCount,1);
+  assert.equal(listing.campaigns[0].count,1);
+});
+
+test('リッチメニューのエリア、表示期間、背景画像の所属・保持条件が連動する',async t=>{
+  const temp=await mkdtemp(join(tmpdir(),'towanote-rich-menu-'));
+  const dbFile=join(temp,'db.sqlite');
+  try {
+    const {operator,account,demo}=await scenario(t,{dbFile,media:false});
+    const settings='/api/manage/accounts/'+account+'/menu';
+    const aki=await demo('aki');
+    const nao=await demo('nao');
+    const official=(await aki('/api/official-accounts/'+account+'/contact','POST',{})).result.room;
+    const menu='/api/rooms/'+official+'/business-menu';
+    const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+    const asset=(await operator('/api/manage/accounts/'+account+'/assets','POST',pixel,{'Content-Type':'image/png'})).result.id;
+    const assetUrl='/api/business/assets/'+asset;
+    const value={title:'メニューの検証',layout:'banner',background:asset,enabled:true,openByDefault:true,items:[
+      {action:'link',label:'案内',url:'https://example.test/article'},
+      {action:'text',label:'ご相談',text:'こんにちは'},
+      {action:'none',label:'装飾'}
+    ]};
+    assert.equal((await operator(settings,'PATCH',{...value,items:value.items.slice(0,2)})).status,400);
+    assert.equal((await operator(settings,'PATCH',{...value,background:'unowned'})).status,404);
+    assert.equal((await operator(settings,'PATCH',{...value,startsAt:Date.now()+60_000})).status,200);
+    assert.deepEqual((await aki(menu)).result.items,[]);
+    assert.equal((await aki(assetUrl)).status,404);
+    assert.equal((await operator(settings,'PATCH',value)).status,200);
+    const visible=(await aki(menu)).result;
+    assert.equal(visible.title,value.title);
+    assert.deepEqual(visible.items.map(item=>item.action),['link','text','none']);
+    assert.equal(visible.background,asset);
+    assert.equal(visible.openByDefault,true);
+    assert.equal((await aki(assetUrl)).status,200);
+    assert.equal((await nao(assetUrl)).status,404);
+    const store=new Store(dbFile,'demo');
+    try {
+      store.run('UPDATE business_assets SET created=1 WHERE id=?',asset);
+      await createBusiness({store}).sweep();
+    } finally { store.db.close(); }
+    assert.equal((await aki(assetUrl)).status,200);
+    assert.equal((await operator(settings,'PATCH',{...value,enabled:false})).status,200);
+    assert.equal((await aki(assetUrl)).status,404);
+  } finally {
+    t.after(()=>rm(temp,{recursive:true,force:true}));
+  }
+});
+
+test('アカウント境界・一般DM境界・画像の受信者境界を越えない',async t => {
+  const {operator,account,demo} = await scenario(t);
+  const [aki,nao,mina] = await Promise.all([demo('aki'),demo('nao'),demo('mina')]);
+  const official = (await aki('/api/official-accounts/'+account+'/contact','POST',{})).result.room;
+  const privateRoom = (await aki('/api/dm','POST',{peer:'nao'})).result.room;
+  const endpoint = '/api/manage/accounts/'+account+'/campaigns';
+  assert.equal((await operator(endpoint,'POST',{
+    body:'漏れてはいけない',card:{},audience:{kind:'direct',room:privateRoom}
+  })).status,404);
+
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const upload = await operator('/api/manage/accounts/'+account+'/assets','POST',pixel,{'Content-Type':'image/png'});
+  assert.equal(upload.status,201);
+  const asset = upload.result.id;
+  const menu = await operator('/api/manage/accounts/'+account+'/menu','PATCH',{items:[{
+    label:'作品一覧',url:'https://example.test/menu',image:asset,alt:'作品一覧'
+  }]});
+  assert.equal(menu.result.imageEnabled,true);
+  assert.equal((await aki('/api/business/assets/'+asset)).status,200);
+  assert.equal((await nao('/api/business/assets/'+asset)).status,404);
+  await operator('/api/manage/accounts/'+account+'/menu','PATCH',{items:[]});
+  assert.equal((await aki('/api/business/assets/'+asset)).status,404);
+  await operator('/api/manage/accounts/'+account+'/menu','PATCH',{items:[{
+    label:'作品一覧',url:'https://example.test/menu',image:asset,alt:'作品一覧'
+  }]});
+  const draft = await operator(endpoint,'POST',{
+    body:'画像付き案内',card:{url:'https://example.test/item',label:'作品',image:asset,alt:'作品の案内画像'},
+    audience:{kind:'direct',room:official}
+  });
+  const id = draft.result.campaign.id;
+  const preview = await operator(endpoint+'/'+id+'/preview','POST');
+  await operator(endpoint+'/'+id+'/send','POST',{token:preview.result.token});
+  const row = (await aki('/api/rooms/'+official+'/messages')).result.rows.find(item=>item.business?.campaign===id);
+  assert.equal(row.business.card.image,asset);
+  assert.equal((await aki('/api/business/assets/'+asset)).status,200);
+  assert.equal((await nao('/api/business/assets/'+asset)).status,404);
+  assert.equal((await mina('/api/business/assets/'+asset)).status,404);
+
+  const group = (await operator('/api/manage/accounts/'+account+'/groups','POST',{title:'会員案内',description:''})).result.room;
+  assert.equal((await aki('/api/rooms/'+group+'/join','POST')).status,200);
+  assert.equal((await aki('/api/rooms/'+group+'/business-menu')).result.subscribed,null);
+  assert.equal((await aki('/api/rooms/'+group+'/business-menu','PATCH',{subscribed:false})).status,403);
+  assert.equal((await aki('/api/inbox')).result.find(item=>item.id===group).business,true);
+  const groupDraft = (await operator(endpoint,'POST',{
+    body:'グループ配信',card:{},audience:{kind:'group',room:group}
+  })).result.campaign;
+  const groupPreview = await operator(endpoint+'/'+groupDraft.id+'/preview','POST');
+  assert.equal(groupPreview.result.count,1);
+  assert.equal(groupPreview.result.rooms[0].count,1);
+  await aki('/api/rooms/'+group+'/leave','POST');
+  assert.equal((await operator(endpoint+'/'+groupDraft.id+'/send','POST',{token:groupPreview.result.token})).status,409);
+});
+
+test('agentは配信設定を参照できるが変更・送信はできない',async t => {
+  const bootstrap = 'TowaNote-business-owner-bootstrap';
+  const {url,stop} = await fixture({demo:false,operatorBootstrapCode:bootstrap});
+  t.after(stop);
+  const owner = browser(url);
+  const agent = browser(url);
+  const password = 'a unique synthetic passphrase';
+  assert.equal((await owner('/api/manage/register','POST',{
+    email:'business-owner@example.test',password,invite:bootstrap
+  })).status,201);
+  const account = (await owner('/api/manage/accounts','POST',{name:'配信窓口'})).result.account.id;
+  const invitation = (await owner('/api/manage/accounts/'+account+'/invites','POST',{role:'agent'})).result.url;
+  const invite = new URLSearchParams(new URL(invitation).hash.slice(1)).get('invite');
+  assert.equal((await agent('/api/manage/register','POST',{
+    email:'business-agent@example.test',password,invite
+  })).status,201);
+  const root = '/api/manage/accounts/'+account;
+  assert.equal((await agent(root+'/campaigns')).status,200);
+  assert.equal((await agent(root+'/menu')).status,200);
+  assert.equal((await agent(root+'/campaigns','POST',{
+    body:'禁止される下書き',card:{},audience:{kind:'all-direct'}
+  })).status,403);
+  assert.equal((await agent(root+'/menu','PATCH',{items:[]})).status,403);
+});
+
+test('公開デモの画像予約はアカウント単位の10MiB上限を競合前に確保する',async t => {
+  const {operator,account} = await scenario(t);
+  const png = Buffer.alloc(2*1024*1024);
+  Buffer.from('89504e470d0a1a0a','hex').copy(png);
+  const endpoint = '/api/manage/accounts/'+account+'/assets';
+  for (let index=0; index<5; index++) {
+    assert.equal((await operator(endpoint,'POST',png,{'Content-Type':'image/png'})).status,201);
+  }
+  assert.equal((await operator(endpoint,'POST',Buffer.from('89504e470d0a1a0a','hex'),{
+    'Content-Type':'image/png'
+  })).status,413);
+});
