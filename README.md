@@ -71,7 +71,7 @@ Cloudflare Pagesの静的配信とPages Functionsを使用します。会話はS
 npm ci
 npx wrangler deploy --config cloud/wrangler.worker.jsonc
 node scripts/pages-build.mjs
-npx wrangler pages deploy .pages-build --config cloud/wrangler.pages.jsonc --branch main
+npx wrangler pages deploy .pages-build --project-name relay-desk --branch main
 ```
 
 本番サインインを有効にする場合は、Google・LINEの認証情報をワークスペース用Workerのシークレットに設定します。コールバックはPagesの公開URLの `/auth/google/callback` と `/auth/line/callback` を登録します。招待制にする場合はWorkerの `WORKSPACE_ACCESS_CODE` を設定してください。
