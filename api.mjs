@@ -3,6 +3,7 @@ import { makeProviders } from './providers.mjs';
 import { avatarKeys } from './chat-store.mjs';
 import { createOperations } from './operations.mjs';
 import { createRoomAccess } from './room-access.mjs';
+import { createSmsAuth } from './sms-auth.mjs';
 
 const hour = 3_600_000;
 const maxId = Number.MAX_SAFE_INTEGER;
@@ -70,7 +71,7 @@ const cookieValue = (req, name) => (req.headers.cookie || '').split(';').map(v =
 export function createApi({
   store, baseUrl, demo = false, poll = false, workspaceCode = '', settings = {},
   providers = makeProviders(settings), sendMail, contactCodeKey = secret(), operatorBootstrapCode = '',
-  roomPasswordKey, extension, extensions = []
+  roomPasswordKey, smsSettings, extension, extensions = []
 }) {
   const base = new URL(baseUrl);
   const loopback = new Set(['127.0.0.1','localhost','[::1]']);
@@ -91,12 +92,18 @@ export function createApi({
   const roomAccess = createRoomAccess({store,baseUrl,roomPasswordKey,publicDemo:demo && poll});
   const hooks = [roomAccess.extension,...requestedHooks];
   const operations = createOperations({store,baseUrl,demo,poll,bootstrapCode:operatorBootstrapCode,roomAccess});
-  const audience = demo ? "provider='demo'" : "provider IN ('google','line')";
+  const sms = createSmsAuth({store,settings:smsSettings,baseUrl,demo,poll});
+  const audience = demo ? "provider='demo'" : "provider IN ('google','line','sms')";
   const listeners = new Set();
   const attempts = new Map();
 
   function cookie(res, name, value, age) {
     res.appendHeader('Set-Cookie', `${name}=${value}; Max-Age=${age}; Path=/; HttpOnly; SameSite=Lax${local ? '' : '; Secure'}`);
+  }
+  function checkWorkspaceCode(value) {
+    if (!workspaceCode) return;
+    const code = text(value ?? '',200,true);
+    requireThat(timingSafeEqual(Buffer.from(hash(code)),Buffer.from(hash(workspaceCode))),403,'参加コードを確認してください。');
   }
   function userFor(tokenHash) {
     return store.get(`SELECT u.id,u.name,u.avatar,u.share_reads,u.share_reads_since,u.profile_authored,u.provider,s.expires
@@ -244,6 +251,7 @@ export function createApi({
     store.run('DELETE FROM oauth WHERE expires<=?',now);
     store.run('DELETE FROM contact_verifications WHERE expires<=?',now);
     operations.sweep();
+    sms.sweep();
     for (const [key, value] of attempts) if (value.until <= now) attempts.delete(key);
     for (const item of listeners) {
       if (!userFor(item.tokenHash) || !item.res.write(': keepalive\n\n')) item.res.end();
@@ -276,11 +284,15 @@ export function createApi({
     if (path.startsWith('/api/manage/')) {
       return operations.route({path,url,method,req,res,input,requireThat,json,notify,cookie,cookieValue,throttle,postMessage:(room,uid,body)=>postMessage(room,uid,{body})});
     }
+    if (path.startsWith('/api/auth/sms/')) {
+      if (await sms.route({path,method,req,res,input,json,requireThat,cookie,cookieValue,throttle,session,store,checkWorkspaceCode})) return;
+      throw new Problem(404,'指定された操作は見つかりません。');
+    }
     const token = cookieValue(req, sessionCookie);
     const user = identity(token) ? userFor(hash(token)) : null;
     if (path === '/api/session' && method === 'GET') {
       const me = user ? {id:user.id,provider:user.provider,...publicProfile(user)} : null;
-      return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,...sessionFeatures()});
+      return json(res,200,{me,demo,poll,providers:providers.enabled,accessCode:!!workspaceCode,smsAvailable:sms.available,...sessionFeatures()});
     }
     if (path === '/api/demo' && method === 'POST' && demo) {
       throttle('demo:'+req.socket.remoteAddress,30);
@@ -304,10 +316,7 @@ export function createApi({
       if (step === 'start' && method === 'POST') {
         throttle('oauth:'+req.socket.remoteAddress,25);
         const data = await input(req);
-        if (workspaceCode) {
-          const code = text(data.code || '',200,true);
-          requireThat(timingSafeEqual(Buffer.from(hash(code)),Buffer.from(hash(workspaceCode))),403,'参加コードを確認してください。');
-        }
+        checkWorkspaceCode(data.code);
         const browser = cookieValue(req,bindingCookie) || secret();
         const flow = {state:secret(),verifier:secret(),nonce:secret()};
         const location = await providers.start(name,callbackUrl,flow);
@@ -327,10 +336,7 @@ export function createApi({
         try {
           const claims = await providers.finish(name,callbackUrl,url,flow);
           if (typeof claims?.sub !== 'string' || !claims.sub || claims.sub.length > 255) throw new Error('Missing subject');
-          const verifiedEmail = name === 'google' && claims.email_verified === true &&
-            typeof claims.email === 'string' && claims.email.length <= 254 && emailPattern.test(claims.email.trim()) ?
-            claims.email.trim().toLowerCase() : '';
-          const account = store.user(name,claims.sub,verifiedEmail);
+          const account = store.user(name,claims.sub);
           session(req,res,account.id);
           return redirect(res,'/');
         } catch (error) {
@@ -431,12 +437,6 @@ export function createApi({
       const currentContact = store.get('SELECT email,verified_at FROM user_contacts WHERE uid=?',uid);
       if (currentContact?.email === email && currentContact.verified_at) {
         store.run('DELETE FROM contact_verifications WHERE uid=?',uid);
-        return json(res,200,{ok:true,verified:true});
-      }
-      const providerEmail = store.get(`SELECT email FROM private_identities
-        WHERE uid=? AND email_verified=1 AND email=?`,uid,email);
-      if (providerEmail) {
-        saveVerifiedContact(uid,email);
         return json(res,200,{ok:true,verified:true});
       }
       requireThat(typeof sendMail === 'function',503,'メール確認は現在利用できません。');

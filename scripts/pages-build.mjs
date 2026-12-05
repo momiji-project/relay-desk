@@ -6,7 +6,7 @@ await mkdir(output,{recursive:true});
 await cp(new URL('../public/',import.meta.url),output,{recursive:true});
 await cp(new URL('../cloud/pages-worker.mjs',import.meta.url),new URL('_worker.js',output));
 await writeFile(new URL('_routes.json',output),JSON.stringify({
-  version:1, include:['/api/*','/auth/*','/demo','/demo/*'],exclude:[]
+  version:1, include:['/','/manage','/manage/','/api/*','/auth/*','/demo','/demo/*'],exclude:[]
 }));
 await writeFile(new URL('_headers',output),`/*
   X-Content-Type-Options: nosniff

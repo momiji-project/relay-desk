@@ -21,17 +21,21 @@
       <section class="auth-card" aria-labelledby="auth-title">
         <p class="eyebrow">TOWANOTE MANAGE</p><h2 id="auth-title">運営者ログイン</h2>
         <p id="auth-description">運営者として登録したメールアドレスでログインします。</p>
-        <div class="auth-tabs" role="tablist" aria-label="ログイン方法">
-          <button id="login-tab" type="button" role="tab" aria-selected="true">ログイン</button>
-          <button id="register-tab" type="button" role="tab" aria-selected="false">運営者登録</button>
-        </div>
         <form id="auth-form" class="stack">
           <label>メールアドレス<input id="auth-email" type="email" autocomplete="email" maxlength="254" required></label>
-          <label>パスワード<input id="auth-password" type="password" autocomplete="current-password" minlength="10" maxlength="200" required></label>
-          <label id="invite-field" hidden><span id="invite-label">運営者招待コード</span><input id="auth-invite" type="text" autocomplete="one-time-code" maxlength="200"></label>
-          <p id="bootstrap-note" class="form-note" hidden>最初の運営者を登録します。環境設定で発行された初期登録コードを入力してください。</p>
+          <label>パスワード<input id="auth-password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required></label>
           <button id="auth-submit" class="primary-button" type="submit">ログイン</button>
         </form>
+        <section id="invite-registration" class="invite-registration" aria-label="招待された運営者の登録" hidden>
+          <p class="verified-invite"><span aria-hidden="true">✓</span>運営者招待を確認しました</p>
+          <form id="register-form" class="stack">
+            <label>メールアドレス<input id="register-email" type="email" autocomplete="email" maxlength="254" required></label>
+            <label>新しいパスワード<input id="register-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+            <p class="form-note">12文字以上のパスワードを設定してください。招待情報は登録の確認にのみ使用します。</p>
+            <button class="primary-button" type="submit">運営者として登録</button>
+            <button id="invite-cancel" class="text-button" type="button">登録せずログインへ戻る</button>
+          </form>
+        </section>
         <div id="demo-start" class="demo-start" hidden><span>公開体験版</span><button id="demo-login" type="button">運営画面を体験する</button></div>
         <p id="auth-error" class="error-message" role="alert" hidden></p>
         <a class="member-link" href="/">一般ユーザー用チャットへ戻る</a>

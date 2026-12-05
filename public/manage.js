@@ -1,7 +1,7 @@
 const demo=location.pathname.startsWith('/demo/');
 const apiRoot=demo?'/demo/api/manage':'/api/manage';
 const home=demo?'/demo':'/';
-const state={session:null,accounts:[],selected:null,detail:null,view:'groups',mode:'login',thread:null};
+const state={session:null,accounts:[],selected:null,detail:null,view:'groups',thread:null,invite:null};
 const $=id=>document.getElementById(id);
 const el=(tag,attrs={},...children)=>{
   const out=document.createElement(tag);
@@ -37,40 +37,64 @@ function saveRoute(account,view=state.view){
   const hash='#'+params.toString();
   if(location.hash!==hash)history.replaceState(null,'',hash);
 }
-function setMode(mode){
-  state.mode=mode;
-  const register=mode==='register';
-  $('login-tab').setAttribute('aria-selected',String(!register));
-  $('register-tab').setAttribute('aria-selected',String(register));
-  $('auth-title').textContent=register?'運営者登録':'運営者ログイン';
-  $('auth-description').textContent=register?'発行された運営者招待コードを使って登録します。':'運営者として登録したメールアドレスでログインします。';
-  $('auth-submit').textContent=register?'運営者として登録':'ログイン';
-  $('auth-password').autocomplete=register?'new-password':'current-password';
-  $('invite-field').hidden=!register;
-  $('invite-label').textContent=state.session?.bootstrap?'初期登録コード':'運営者招待コード';
-  $('auth-invite').required=register;
-  $('bootstrap-note').hidden=!register||!state.session?.bootstrap;
+function clearInviteFragment(){
+  history.replaceState(null,'',location.pathname+location.search);
+}
+function showLogin(){
+  state.invite=null;
+  $('auth-title').textContent='運営者ログイン';
+  $('auth-description').textContent='運営者として登録したメールアドレスでログインします。';
+  $('invite-registration').hidden=true;
+  $('auth-form').hidden=!!state.session?.demo;
   $('auth-error').hidden=true;
+  if(!state.session?.demo)$('auth-email').focus();
 }
 async function authSubmit(event){
   event.preventDefault();const form=event.currentTarget;$('auth-error').hidden=true;busy(form,true);
   try{
     const data={email:$('auth-email').value.trim(),password:$('auth-password').value};
-    if(state.mode==='register')data.invite=$('auth-invite').value.trim();
-    await api(state.mode==='register'?'/register':'/login','POST',data);
+    await api('/login','POST',data);
     await start();
   }catch(error){fail($('auth-error'),error);}finally{busy(form,false);}
 }
+async function registerSubmit(event){
+  event.preventDefault();const form=event.currentTarget;$('auth-error').hidden=true;busy(form,true);
+  try{
+    if(!state.invite)throw new Error('この招待リンクは利用できません。');
+    await api('/register','POST',{
+      email:$('register-email').value.trim(),password:$('register-password').value,invite:state.invite
+    });
+    state.invite=null;
+    await start();
+  }catch(error){fail($('auth-error'),error);}finally{busy(form,false);}
+}
+async function verifyInviteFromHash(){
+  if(demo||state.session?.me)return;
+  const invite=new URLSearchParams(location.hash.slice(1)).get('invite');
+  if(!invite)return;
+  clearInviteFragment();
+  try{
+    await api('/invitation','POST',{invite});
+    state.invite=invite;
+    $('auth-title').textContent='招待された運営者の登録';
+    $('auth-description').textContent='招待を受けた方だけが、この画面から運営者アカウントを作成できます。';
+    $('auth-form').hidden=true;
+    $('invite-registration').hidden=false;
+    $('auth-error').hidden=true;
+    $('register-email').focus();
+  }catch(error){
+    showLogin();
+    fail($('auth-error'),error);
+  }
+}
 function renderAuth(){
   $('console').hidden=true;$('auth').hidden=false;$('demo-start').hidden=!state.session.demo;
-  $('auth-form').hidden=state.session.demo;
-  $('login-tab').parentElement.hidden=state.session.demo;
-  setMode(state.session.bootstrap?'register':'login');
+  showLogin();
   if(state.session.demo){
     $('auth-title').textContent='運営画面を体験';
     $('auth-description').textContent='体験用の運営アカウントで、グループと公式個別対応を試せます。';
     $('demo-login').focus();
-  }else $('auth-email').focus();
+  }
 }
 const role=value=>({owner:'オーナー',admin:'管理者',agent:'担当'})[value]||'運営';
 const initial=value=>Array.from((value||'運').trim())[0]||'運';
@@ -241,12 +265,19 @@ function showInvite(group,path,invite){
 }
 async function operatorInvite(){
   const accountId=state.selected;
-  openDialog('運営者を招待',tx('p','招待コードを発行しています…',{class:'loading'}));
+  openDialog('運営者を招待',tx('p','招待リンクを発行しています…',{class:'loading'}));
   try{
     const invite=await api('/accounts/'+encodeURIComponent(accountId)+'/invites','POST',{});
     if(state.selected!==accountId)return;
     const expires=invite.expires?new Intl.DateTimeFormat('ja-JP',{dateStyle:'medium',timeStyle:'short'}).format(invite.expires):'期限あり';
-    $('dialog-body').replaceChildren(el('div',{class:'invite-box'},tx('p','招待する運営者へ、次のコードを安全な方法で伝えてください。'),tx('div',invite.code,{class:'code-box'}),tx('small','有効期限　'+expires),el('button',{type:'button',class:'primary-button',click:async()=>{await navigator.clipboard.writeText(invite.code);toast('招待コードをコピーしました。');}},document.createTextNode('コードをコピー'))));
+    const url=el('input',{type:'url',readonly:true,value:invite.url,'aria-label':'運営者招待URL'});
+    const copy=el('button',{type:'button',class:'primary-button',click:async()=>{
+      try{await navigator.clipboard.writeText(invite.url);}catch{url.select();document.execCommand('copy');}
+      toast('招待URLをコピーしました。');
+    }},document.createTextNode('URLをコピー'));
+    $('dialog-body').replaceChildren(el('div',{class:'invite-box'},
+      tx('p','招待する運営者へ、このURLを安全な方法で伝えてください。リンクは一度だけ登録に使えます。'),
+      el('div',{class:'invite-url'},url,copy),tx('small','有効期限　'+expires)));
   }catch(error){$('dialog-body').replaceChildren(tx('p',error.message,{class:'error-message'}));}
 }
 async function openThread(thread,kind='thread'){
@@ -270,12 +301,13 @@ async function openThread(thread,kind='thread'){
 }
 async function start(){
   state.session=await api('/session');
-  if(!state.session.me){renderAuth();return;}
+  if(!state.session.me){renderAuth();await verifyInviteFromHash();return;}
+  if(new URLSearchParams(location.hash.slice(1)).has('invite'))clearInviteFragment();
   $('auth').hidden=true;$('console').hidden=false;$('operator-email').textContent=state.session.me.email;await loadAccounts();
 }
-$('login-tab').addEventListener('click',()=>setMode('login'));
-$('register-tab').addEventListener('click',()=>setMode('register'));
 $('auth-form').addEventListener('submit',authSubmit);
+$('register-form').addEventListener('submit',registerSubmit);
+$('invite-cancel').addEventListener('click',showLogin);
 $('demo-login').addEventListener('click',async()=>{try{await api('/demo','POST',{});await start();}catch(error){fail($('auth-error'),error);}});
 $('logout').addEventListener('click',async()=>{await api('/logout','POST',{});location.replace(demo?'/demo/manage':'/manage');});
 $('new-account').addEventListener('click',accountDialog);
@@ -285,6 +317,9 @@ $('dialog-close').addEventListener('click',closeDialog);
 $('dialog').addEventListener('click',event=>{if(event.target===$('dialog'))closeDialog();});
 $('mobile-menu').addEventListener('click',()=>{const open=$('console').classList.toggle('menu-open');$('mobile-menu').setAttribute('aria-expanded',String(open));});
 for(const tab of $('section-tabs').querySelectorAll('button'))tab.addEventListener('click',()=>setView(tab.dataset.view));
-addEventListener('hashchange',()=>{const next=route();if(next.account&&next.account!==state.selected)void selectAccount(next.account,false);else if(next.view!==state.view)setView(next.view,false);});
+addEventListener('hashchange',()=>{
+  if(!state.session?.me){void verifyInviteFromHash();return;}
+  const next=route();if(next.account&&next.account!==state.selected)void selectAccount(next.account,false);else if(next.view!==state.view)setView(next.view,false);
+});
 document.querySelectorAll('a[href="/"]').forEach(link=>link.href=home);
 start().catch(error=>{$('auth').hidden=false;fail($('auth-error'),error);});

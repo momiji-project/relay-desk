@@ -95,6 +95,10 @@ export class RelayWorkspace extends DurableObject {
         }],sendMail,contactCodeKey,operatorBootstrapCode:demo ? undefined : this.env.OPERATOR_BOOTSTRAP_CODE,
         roomPasswordKey:demo ? undefined : this.env.ROOM_PASSWORD_KEY,
         workspaceCode:demo ? '' : this.env.WORKSPACE_ACCESS_CODE,
+        smsSettings:demo ? undefined : {
+          accountSid:this.env.TWILIO_ACCOUNT_SID, authToken:this.env.TWILIO_AUTH_TOKEN,
+          serviceSid:this.env.TWILIO_VERIFY_SERVICE_SID, subjectKey:this.env.SMS_SUBJECT_KEY
+        },
         settings:demo ? {} : {
           google:{id:this.env.GOOGLE_CLIENT_ID,secret:this.env.GOOGLE_CLIENT_SECRET},
           line:{id:this.env.LINE_CLIENT_ID,secret:this.env.LINE_CLIENT_SECRET,allowed:this.env.LINE_LOGIN_ALLOWED==='true'}

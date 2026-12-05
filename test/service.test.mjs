@@ -50,9 +50,10 @@ test('運営者登録は初期コードか期限付きの招待を要し、権�
   assert.ok(a && b && a!==b);
   assert.ok((await signup(outsider,'outsider@example.test',bootstrap)).status>=400);
   const {result:invite} = await owner(manage+'/accounts/'+a+'/invites','POST',{});
-  assert.ok(invite.code && invite.expires>Date.now());
-  assert.equal((await signup(staff,'staff@example.test',invite.code)).status,201);
-  assert.ok((await signup(outsider,'outsider@example.test',invite.code)).status>=400);
+  const inviteCode = new URLSearchParams(new URL(invite.url).hash.slice(1)).get('invite');
+  assert.ok(inviteCode && invite.expires>Date.now());
+  assert.equal((await signup(staff,'staff@example.test',inviteCode)).status,201);
+  assert.ok((await signup(outsider,'outsider@example.test',inviteCode)).status>=400);
   assert.deepEqual((await staff(manage+'/accounts')).result.accounts.map(item=>item.id),[a]);
   assert.equal((await staff(manage+'/accounts/'+b)).status,404);
   await staff(manage+'/logout','POST',{});
@@ -67,7 +68,7 @@ test('運営画面の個別対応は公式窓口の問い合わせだけを表�
   const operator = makeVisitor();
   const manage = '/api/manage';
   assert.equal((await aki(manage+'/accounts')).status,401);
-  assert.equal((await operator(manage+'/session')).result.bootstrap,false);
+  assert.equal(Object.hasOwn((await operator(manage+'/session')).result,'bootstrap'),false);
   assert.equal((await operator(manage+'/register','POST',{email:'irrelevant@example.test',password:'synthetic passphrase',invite:'unused-production-initial-code'})).status,404);
   assert.equal((await operator(manage+'/demo','POST',{})).status,200);
   const {result:{accounts}} = await operator(manage+'/accounts');
@@ -157,7 +158,7 @@ test('Google・LINEのコールバック後にセッションを発行し、ロ�
       assert.equal(url.searchParams.get('state'),flow.state);
       assert.equal(url.pathname,new URL(callback).pathname);
       subjects.push(provider);
-      return {sub:'provider-specific-fixture',name:provider};
+      return {sub:'provider-specific-fixture',name:provider,email:'login-only@example.test',email_verified:true};
     }
   };
   const {url,makeVisitor} = await scenario(t,{demo:false,workspaceCode:'team-code',providers});
@@ -174,11 +175,36 @@ test('Google・LINEのコールバック後にセッションを発行し、ロ�
     assert.equal((await req('/api/inbox')).status,403);
     assert.equal((await req('/api/profile','PATCH',{name:'昼の読者',avatar:'leaf'})).status,200);
     assert.equal((await req('/api/session')).result.me.needsProfile,false);
+    assert.equal((await req('/api/contact')).result.email,'');
+    assert.equal((await req('/api/contact/verify-start','POST',{email:'login-only@example.test'})).status,503);
     assert.equal((await req(callback)).headers.get('location'),'/?login=cancelled');
     assert.equal((await req('/api/logout','POST')).status,200);
     assert.equal((await req('/api/inbox')).status,401);
   }
   assert.deepEqual(subjects,['google','line']);
+});
+
+test('旧版で取り込まれたログインメールは連絡先確認に使わず、別途確認した連絡先は維持する',t=>{
+  const store = new Store(':memory:','live');
+  t.after(()=>store.db.close());
+  const old = store.user('google','old-user').id;
+  const current = store.user('google','contact-user').id;
+  const past = Date.now()-1000;
+  for (const uid of [old,current]) {
+    store.run('INSERT INTO private_identities VALUES (?,?,1,?)',uid,'provider@example.test',past);
+  }
+  store.run('INSERT INTO user_contacts(uid,email,verified_at,updated) VALUES (?,?,?,?)',
+    old,'provider@example.test',past,past);
+  store.run('INSERT INTO user_contacts(uid,email,verified_at,updates,updated) VALUES (?,?,?,1,?)',
+    current,'separate@example.test',past,past);
+  store.prepareIdentity();
+  assert.deepEqual(store.all('SELECT email FROM private_identities'),[]);
+  const oldContact = store.get('SELECT email,verified_at FROM user_contacts WHERE uid=?',old);
+  const currentContact = store.get('SELECT email,verified_at FROM user_contacts WHERE uid=?',current);
+  assert.equal(oldContact.email,'');
+  assert.equal(oldContact.verified_at,null);
+  assert.equal(currentContact.email,'separate@example.test');
+  assert.equal(currentContact.verified_at,past);
 });
 
 test('DM添付、リンク、メンション、私用メモと共有タスクの境界',async t => {

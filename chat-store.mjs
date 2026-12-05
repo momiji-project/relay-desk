@@ -92,6 +92,12 @@ export class ChatStore {
       uid TEXT PRIMARY KEY REFERENCES users(id), email TEXT NOT NULL, salt TEXT NOT NULL,
       code_hash TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)`);
     this.transaction(() => {
+      // Previous versions could verify a contact from the sign-in provider. Require separate verification.
+      this.run(`UPDATE user_contacts SET verified_at=NULL,
+        email=CASE WHEN outage=1 OR updates=1 THEN email ELSE '' END
+        WHERE EXISTS (SELECT 1 FROM private_identities identity
+          WHERE identity.uid=user_contacts.uid AND identity.email=user_contacts.email)`);
+      this.run('DELETE FROM private_identities');
       this.run("UPDATE users SET profile_authored=1 WHERE provider='demo'");
       this.run("UPDATE users SET name='' WHERE provider<>'demo' AND profile_authored=0");
       if (addedAvatar) this.run(`UPDATE users SET avatar=CASE color
@@ -103,34 +109,13 @@ export class ChatStore {
         WHERE avatar NOT IN ('sun','leaf','wave','plum','sky','rose','amber','slate') OR avatar IS NULL`);
     });
   }
-  user(provider, subject, verifiedEmail = '') {
+  user(provider, subject) {
     const id = randomUUID();
     return this.transaction(() => {
       this.run(`INSERT OR IGNORE INTO users(id,provider,subject,name,color,avatar,share_reads,share_reads_since,profile_authored)
         VALUES (?,?,?,'',?,'sun',0,NULL,0)`, id, provider, subject, Number.parseInt(id.slice(0, 2), 16) % 6);
-      const account = this.get(`SELECT id,name,avatar,share_reads,share_reads_since,profile_authored,provider
+      return this.get(`SELECT id,name,avatar,share_reads,share_reads_since,profile_authored,provider
         FROM users WHERE provider=? AND subject=?`, provider, subject);
-      if (verifiedEmail) {
-        const previous = this.get('SELECT email FROM private_identities WHERE uid=?',account.id)?.email;
-        const now = Date.now();
-        this.run(`INSERT INTO private_identities(uid,email,email_verified,updated) VALUES (?,?,1,?)
-          ON CONFLICT(uid) DO UPDATE SET email=excluded.email,email_verified=1,updated=excluded.updated`,
-        account.id,verifiedEmail,now);
-        const contact = this.get('SELECT email,verified_at,outage,updates FROM user_contacts WHERE uid=?',account.id);
-        if (!contact || !contact.email) {
-          this.run(`INSERT INTO user_contacts(uid,email,verified_at,outage,outage_at,updates,updates_at,updated)
-            VALUES (?,?,?,0,NULL,0,NULL,?)
-            ON CONFLICT(uid) DO UPDATE SET email=excluded.email,verified_at=excluded.verified_at,
-            outage=0,outage_at=NULL,updates=0,updates_at=NULL,updated=excluded.updated`,account.id,verifiedEmail,now,now);
-        } else if (contact.email === verifiedEmail) {
-          this.run('UPDATE user_contacts SET verified_at=coalesce(verified_at,?),updated=? WHERE uid=?',now,now,account.id);
-        } else if (previous === contact.email && !contact.outage && !contact.updates) {
-          this.run(`UPDATE user_contacts SET email=?,verified_at=?,outage=0,outage_at=NULL,
-            updates=0,updates_at=NULL,updated=? WHERE uid=?`,
-            verifiedEmail,now,now,account.id);
-        }
-      }
-      return account;
     });
   }
   createRoom(owner, title, description, initialize) {

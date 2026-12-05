@@ -97,6 +97,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   createApp({dbFile:resolve(data,'relay.sqlite'),baseUrl,demo,workspaceCode:process.env.WORKSPACE_ACCESS_CODE?.trim(),
     operatorBootstrapCode:process.env.OPERATOR_BOOTSTRAP_CODE,
     roomPasswordKey:process.env.ROOM_PASSWORD_KEY,
+    smsSettings:{accountSid:process.env.TWILIO_ACCOUNT_SID,authToken:process.env.TWILIO_AUTH_TOKEN,
+      serviceSid:process.env.TWILIO_VERIFY_SERVICE_SID,subjectKey:process.env.SMS_SUBJECT_KEY},
     settings,sendMail:sendMail || undefined,contactCodeKey:process.env.CONTACT_CODE_KEY,articleHosts:process.env.SUBSCRIPTION_HOSTS,
     vapid:{subject:process.env.VAPID_SUBJECT,publicKey:process.env.VAPID_PUBLIC_KEY,privateKey:process.env.VAPID_PRIVATE_KEY}})
     .listen(port,host,() => console.log('TowaNote  ' + baseUrl));

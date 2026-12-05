@@ -112,18 +112,26 @@ function setDetailsOpen(open) {
 }
 
 function loginView(session, problem) {
+  session = session || {};
   $('desk').hidden = true;
   $('login').hidden = false;
-  const security = e('div',{class:'login-scope'}, e('span',{icon:'lock'}),'認証後に、コミュニティで使うニックネームを設定します');
+  const configuredProviders = Array.isArray(session.providers) ? session.providers : [];
+  const security = e('section',{class:'login-assurance','aria-labelledby':'login-assurance-title'},
+    e('span',{class:'login-assurance-icon',icon:'lock','aria-hidden':'true'}),
+    e('div',{},e('h3',{id:'login-assurance-title'},'認証情報の取り扱い'),
+      e('p',{},'Google・LINEの認証情報は、ログインとアカウント確認にだけ使用します。認証元のプロフィールやメールアドレスは連絡先へ取り込まず、チャットにも公開しません。'),
+      e('p',{},'SMSの電話番号も認証だけに使用します。通知用メールアドレスは、ログイン後に希望する方だけが別途登録できます。'),
+      e('a',{href:'/privacy'},'個人情報の取り扱いを確認する')));
   const providers = e('div',{class:'provider-buttons'});
   const form = e('div',{class:'login-form'});
   let code;
   if (session.accessCode) {
     code = e('input',{id:'entry-code',type:'password',maxlength:'200',autocomplete:'off',placeholder:'参加コード'});
-    form.append(e('label',{for:'entry-code'},'ワークスペース参加コード'),code);
+    form.append(e('div',{class:'entry-code-field'},e('label',{for:'entry-code'},'参加コード'),code,
+      e('span',{class:'field-hint'},'招待時に案内されたコードを入力してください。')));
   }
   for (const [value,label] of [['google','Google'],['line','LINE']]) {
-    if (!session.providers.includes(value)) continue;
+    if (!configuredProviders.includes(value)) continue;
     const mark = e('span',{class:'provider-mark '+value,'aria-hidden':'true'},value==='google' ? 'G' : 'LINE');
     const authButton = button(label+'でサインイン',call(async () => {
       authButton.disabled = true;
@@ -131,13 +139,101 @@ function loginView(session, problem) {
         const response = await api('/auth/'+value+'/start','POST',{code:code?.value});
         window.location.assign(response.location);
       } finally { authButton.disabled = false; }
-    }),{class:'button provider '+(value==='google'?'primary-provider':'secondary-provider')});
+    }),{class:'button provider provider-'+value,'data-auth-provider':value});
     authButton.prepend(mark);
-    if (value==='line') providers.append(e('div',{class:'provider-divider'},e('span',{},'または')));
     providers.append(authButton);
   }
-  form.append(providers);
-  if (!session.providers.length && !session.demo) form.append(empty('認証は設定待ちです。ワークスペースの管理者にお問い合わせください。'));
+  if (providers.childElementCount) form.append(providers);
+
+  if (session.smsAvailable === true) {
+    if (providers.childElementCount) form.append(e('div',{class:'provider-divider'},e('span',{},'または')));
+    const phone = e('input',{id:'sms-phone',type:'tel',inputmode:'tel',autocomplete:'tel',required:true,placeholder:'090 1234 5678'});
+    const otp = e('input',{id:'sms-code',type:'text',inputmode:'numeric',autocomplete:'one-time-code',required:true,maxlength:'10',placeholder:'確認コード'});
+    const smsStatus = e('p',{class:'sms-status',role:'status','aria-live':'polite'});
+    const smsError = e('p',{class:'form-error sms-error',role:'alert',hidden:true});
+    const startButton = e('button',{class:'button sms-start',type:'submit','data-testid':'sms-start'},'SMSで確認コードを受け取る');
+    const verifyButton = e('button',{class:'button sms-verify',type:'submit','data-testid':'sms-verify'},'確認してログイン');
+    const resendButton = button('確認コードを再送',()=>{}, {class:'sms-resend','data-testid':'sms-resend'});
+    const changeButton = button('電話番号を変更',()=>{}, {class:'sms-change'});
+    const phoneStep = e('form',{class:'sms-step sms-phone-step'},
+      e('label',{for:'sms-phone'},'携帯電話番号'),phone,
+      e('span',{class:'field-hint'},'日本の携帯電話番号を、国内形式または +81 から入力できます。'),startButton);
+    const codeStep = e('form',{class:'sms-step sms-code-step',hidden:true},
+      e('label',{for:'sms-code'},'SMS確認コード'),otp,smsStatus,verifyButton,
+      e('div',{class:'sms-secondary-actions'},resendButton,changeButton));
+    const showSmsError = error => {
+      smsError.textContent = error.message || '操作を完了できませんでした。';
+      smsError.hidden = false;
+    };
+    const requestSms = async () => {
+      smsError.hidden = true;
+      const result = await api('/api/auth/sms/start','POST',{phone:phone.value,code:code?.value});
+      const seconds = Number(result?.expiresIn);
+      const minutes = Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds/60) : 10;
+      smsStatus.textContent = '入力した電話番号に確認コードを送りました。有効時間は約'+minutes+'分です。';
+      phoneStep.hidden = true;
+      codeStep.hidden = false;
+      otp.value = '';
+      queueMicrotask(() => otp.focus());
+    };
+    phoneStep.addEventListener('submit',async event => {
+      event.preventDefault();
+      startButton.disabled = true;
+      try { await requestSms(); }
+      catch (error) { showSmsError(error); toast(error.message); }
+      finally { startButton.disabled = false; }
+    });
+    codeStep.addEventListener('submit',async event => {
+      event.preventDefault();
+      if (verifyButton.disabled) return;
+      smsError.hidden = true;
+      verifyButton.disabled = true;
+      resendButton.disabled = true;
+      changeButton.disabled = true;
+      try {
+        await api('/api/auth/sms/verify','POST',{code:otp.value});
+        location.replace(entryPath);
+      } catch (error) {
+        showSmsError(error);
+        otp.select();
+      } finally {
+        verifyButton.disabled = false;
+        resendButton.disabled = false;
+        changeButton.disabled = false;
+      }
+    });
+    resendButton.addEventListener('click',async () => {
+      resendButton.disabled = true;
+      verifyButton.disabled = true;
+      changeButton.disabled = true;
+      smsError.hidden = true;
+      try {
+        await requestSms();
+        smsStatus.textContent = '入力した電話番号に確認コードを再送しました。';
+      } catch (error) { showSmsError(error); }
+      finally {
+        resendButton.disabled = false;
+        verifyButton.disabled = false;
+        changeButton.disabled = false;
+      }
+    });
+    changeButton.addEventListener('click',() => {
+      codeStep.hidden = true;
+      phoneStep.hidden = false;
+      smsError.hidden = true;
+      queueMicrotask(() => phone.focus());
+    });
+    form.append(e('section',{class:'sms-auth','aria-labelledby':'sms-auth-title'},
+      e('div',{class:'sms-heading'},e('span',{class:'sms-mark','aria-hidden':'true'},'SMS'),e('div',{},
+        e('h3',{id:'sms-auth-title'},'電話番号でログイン'),e('p',{},'登録とログインのどちらも同じ手順です。'))),
+      e('p',{class:'sms-privacy'},'入力した電話番号は、ログイン用確認コードの送信にだけ使用します。',
+        e('a',{href:'/privacy'},'プライバシーポリシー'),' と ',e('a',{href:'/terms'},'利用ルール'),' を確認できます。'),
+      smsError,phoneStep,codeStep));
+  }
+
+  if (!configuredProviders.length && session.smsAvailable !== true && !session.demo) {
+    form.append(e('p',{class:'empty-note auth-unavailable',role:'status'},'ログインは準備中です。体験版で画面と機能をお試しいただけます。'));
+  }
   if (problem) form.prepend(e('p',{role:'alert',class:'form-error'},problem));
   const local = e('div',{class:'demo-start'});
   if (session.demo) {
@@ -145,29 +241,37 @@ function loginView(session, problem) {
       local.append(button(label,call(async () => {
         await api('/api/demo','POST',{id});
         location.replace(entryPath);
-      }),{class:'button demo-user','aria-label':label+'で体験'}));
+      }),{class:'button demo-user','aria-label':label+'で体験','data-testid':'demo-user-'+id}));
     }
     form.append(e('section',{class:'login-demo'},
       e('b',{},webDemo?'公開体験版':'ローカル体験'),
       e('p',{},webDemo?'このブラウザ専用のサンプル会話です。セッションは1時間で終了します。':
         '別のブラウザやシークレットウィンドウで別の人を選ぶと、リアルタイムの会話を試せます。'),local));
   } else if (session.poll) {
-    form.append(e('section',{class:'login-demo'},e('a',{class:'demo-entry',href:'/demo'},'サンプルデータで体験する →')));
+    form.append(e('section',{class:'login-demo'},e('b',{},'まずは画面を試す'),
+      e('p',{},'登録せずに、サンプルの会話と主な機能を確認できます。'),
+      e('a',{class:'button demo-entry',href:'/demo','data-testid':'public-demo-entry'},'サンプルデータで体験する')));
   }
   $('login').replaceChildren(
     e('section',{class:'login-intro'},
-      e('div',{class:'brand'},e('span',{class:'brand-mark','aria-hidden':'true'}),'TowaNote'),
-      e('div',{class:'login-lead'},e('p',{class:'login-kicker'},'大切な会話を、あとからひらける。'),e('h1',{},'みんなの話題と、\nあなたの会話。'),e('p',{},'公開ルームでは気になる話題に参加。個別の相談はダイレクトメッセージで、安心して話せます。')),
-      e('div',{class:'login-preview','aria-hidden':'true'},
-        e('div',{class:'preview-head'},e('span',{class:'room-symbol',icon:'hash'}),e('strong',{},'週末のおすすめ')),
-        e('div',{class:'preview-row'},avatar({name:'ゆう',color:1,avatar:'leaf'}),e('div',{},e('b',{},'ゆう'),e('p',{},'新しいカフェを見つけました！'))),
-        e('div',{class:'preview-row'},avatar({name:'ミナ',color:4,avatar:'rose'}),e('div',{},e('b',{},'ミナ'),e('p',{},'気になる。今度行ってみたいです'))))),
+      e('a',{class:'login-brand',href:entryPath,'aria-label':'TowaNote トップ'},
+        e('img',{class:'login-brand-icon',src:'/icons/icon-512.png',alt:'',width:'56',height:'56'}),
+        e('span',{},'Towa',e('b',{},'Note'))),
+      e('div',{class:'login-lead'},e('p',{class:'login-kicker'},'会話と記録を、長く大切に'),
+        e('h1',{},'グループの会話も、\n個別の相談も、\nひとつに。'),
+        e('p',{},'TowaNoteは、招待制のルームと1対1のダイレクトメッセージを安心して使い分けられる、コミュニティ向けチャットです。')),
+      e('div',{class:'login-features','aria-label':'TowaNoteの主な機能'},
+        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'link'}),e('div',{},e('h2',{},'ルームへかんたん招待'),e('p',{},'URL・QRコード・参加コードでメンバーを招待できます。'))),
+        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'lock'}),e('div',{},e('h2',{},'1対1の会話は非公開'),e('p',{},'ダイレクトメッセージは当事者だけに表示されます。'))),
+        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'note'}),e('div',{},e('h2',{},'会話ごとに整理'),e('p',{},'固定メッセージ、ノート、タスク、共有ファイルをまとめられます。'))),
+        e('article',{class:'login-feature'},e('span',{class:'login-feature-icon',icon:'bell'}),e('div',{},e('h2',{},'アプリと通知に対応'),e('p',{},'ホーム画面へ追加し、端末通知やメール通知を選べます。')))),
+      e('p',{class:'login-footnote'},'TowaNote  ·  大切なつながりを、途切れさせない。')),
     e('main',{class:'login-main'},e('div',{class:'login-card'},
-      e('h2',{},'TowaNoteをはじめる'),
-      e('p',{class:'login-description'},'アカウントは本人確認のために使います。チャットでは、あとから設定するニックネームが表示されます。'),
+      e('p',{class:'eyebrow'},'MEMBER SIGN IN'),
+      e('h2',{},'参加・ログイン'),
+      e('p',{class:'login-description'},'案内された方法で認証してください。初めて参加する方は、認証後にチャットで使うニックネームとアイコンを設定できます。'),
       form,security,
-      e('p',{class:'legal-links'},'ご利用前に ',e('a',{href:'/terms'},'利用ルール'),' と ',e('a',{href:'/privacy'},'プライバシーについて'),' をご確認ください。'),
-      e('p',{class:'operator-entry'},e('a',{href:webDemo?'/demo/manage':'/manage'},'運営者の方はこちら'))))
+      e('p',{class:'legal-links'},'続行すると ',e('a',{href:'/terms'},'利用ルール'),' と ',e('a',{href:'/privacy'},'プライバシーポリシー'),' に同意したものとみなされます。')))
   );
 }
 

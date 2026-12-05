@@ -40,7 +40,7 @@ export function makeProviders(settings) {
           expectedState: flow.state, expectedNonce: flow.nonce,
           pkceCodeVerifier: flow.verifier, idTokenExpected: true
         });
-        return tokens.claims();
+        return {sub:tokens.claims()?.sub};
       }
       const credentials = settings.line;
       const token = await linePost('token', {
@@ -56,7 +56,7 @@ export function makeProviders(settings) {
           claims.nonce !== flow.nonce || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) {
         throw new Error('Unexpected LINE claims');
       }
-      return claims;
+      return {sub:claims.sub};
     }
   };
 }

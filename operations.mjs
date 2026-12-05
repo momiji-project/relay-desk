@@ -9,6 +9,7 @@ const elevated = new Set(['owner','admin']);
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const idPattern = /^[\w-]{1,64}$/;
 const encoder = new TextEncoder();
+const invitationError = 'この招待リンクは利用できません。';
 
 const token = () => randomBytes(32).toString('base64url');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -110,6 +111,19 @@ export function createOperations({
     requireThat(member && allowed.has(member.role),404,'運営アカウントが見つかりません。');
     return member;
   }
+  function invitationCode(value,requireThat) {
+    requireThat(typeof value==='string',404,invitationError);
+    const result=value.trim();
+    requireThat(result.length>0&&result.length<=256&&!result.includes('\0'),404,invitationError);
+    return result;
+  }
+  function availableInvitation(invite) {
+    if(!store.get('SELECT 1 FROM operator_users LIMIT 1')) {
+      return !!bootstrapCode&&equal(sha256(invite),sha256(bootstrapCode))?{bootstrap:true}:null;
+    }
+    return store.get(`SELECT account,role FROM operator_invites
+      WHERE hash=? AND used IS NULL AND expires>?`,sha256(invite),Date.now())||null;
+  }
   function memberCount(account) {
     return store.get(`SELECT count(DISTINCT uid) AS members FROM (
       SELECT m.uid FROM operator_groups g JOIN members m ON m.room=g.room
@@ -169,8 +183,7 @@ export function createOperations({
     if(!path.startsWith('/api/manage/')) return false;
     if(path==='/api/manage/session'&&method==='GET') {
       const operator=operatorFor(req);
-      json(res,200,{me:operator?{id:operator.id,email:operator.email}:null,
-        bootstrap:!demo&&!!bootstrapCode&&!store.get('SELECT 1 FROM operator_users LIMIT 1'),demo});
+      json(res,200,{me:operator?{id:operator.id,email:operator.email}:null,demo});
       return true;
     }
     if(path==='/api/manage/logout'&&method==='POST') {
@@ -187,6 +200,16 @@ export function createOperations({
       json(res,200,{ok:true});
       return true;
     }
+    if(path==='/api/manage/invitation'&&method==='POST') {
+      requireThat(!demo,404,invitationError);
+      throttle('operator-invitation:'+req.socket.remoteAddress,12);
+      const data=await input(req);
+      const invite=invitationCode(data.invite,requireThat);
+      throttle('operator-invitation-code:'+sha256(invite),6);
+      requireThat(availableInvitation(invite),404,invitationError);
+      json(res,200,{ok:true});
+      return true;
+    }
     if(path==='/api/manage/register'&&method==='POST') {
       requireThat(!demo,404,'この操作は利用できません。');
       throttle('operator-register:'+req.socket.remoteAddress,8);
@@ -194,24 +217,25 @@ export function createOperations({
       const email=cleanEmail(data.email,requireThat);
       throttle('operator-register-email:'+sha256(email),5);
       const password=cleanPassword(data.password,requireThat);
-      const invite=clean(data.invite,256,requireThat,'運営招待コード');
+      const invite=invitationCode(data.invite,requireThat);
+      requireThat(availableInvitation(invite),403,invitationError);
       const salt=randomBytes(18).toString('base64url');
       const digest=await passwordHash(password,salt);
       const id=randomUUID();
       store.transaction(()=>{
-        requireThat(!store.get('SELECT 1 FROM operator_users WHERE email=?',email),409,
-          'このメールアドレスは登録済みです。');
         const first=!store.get('SELECT 1 FROM operator_users LIMIT 1');
         let invitation=null;
         if(first) {
           requireThat(!!bootstrapCode&&equal(sha256(invite),sha256(bootstrapCode)),403,
-            '運営招待コードを確認してください。');
+            invitationError);
         } else {
-          invitation=store.get(`SELECT account,role FROM operator_invites
-            WHERE hash=? AND used IS NULL AND expires>?`,sha256(invite),Date.now());
-          requireThat(invitation,403,'運営招待コードを確認してください。');
-          store.run('UPDATE operator_invites SET used=? WHERE hash=? AND used IS NULL',Date.now(),sha256(invite));
+          const now=Date.now();
+          invitation=store.get(`UPDATE operator_invites SET used=?
+            WHERE hash=? AND used IS NULL AND expires>? RETURNING account,role`,now,sha256(invite),now);
+          requireThat(invitation,403,invitationError);
         }
+        requireThat(!store.get('SELECT 1 FROM operator_users WHERE email=?',email),409,
+          'このメールアドレスは登録済みです。');
         store.run('INSERT INTO operator_users VALUES (?,?,?,?,?)',id,email,salt,digest,Date.now());
         if(invitation) store.run('INSERT INTO operator_memberships VALUES (?,?,?)',
           invitation.account,id,invitation.role);
@@ -325,6 +349,7 @@ export function createOperations({
       return true;
     }
     if(resource==='invites'&&!target&&method==='POST') {
+      requireThat(!demo,404,'この操作は利用できません。');
       requireThat(elevated.has(member.role),403,'この操作を行う権限がありません。');
       const data=await input(req);
       currentAgain(req,operator.id,requireThat);
@@ -334,7 +359,8 @@ export function createOperations({
       const expires=Date.now()+inviteLifetime;
       store.run('INSERT INTO operator_invites VALUES (?,?,?,?,?,NULL)',
         sha256(code),account,role,expires,operator.id);
-      json(res,201,{code,expires});
+      const url=new URL('/manage#invite='+encodeURIComponent(code),baseUrl).href;
+      json(res,201,{url,expires});
       return true;
     }
     if(resource==='conversations'&&target&&!action&&method==='GET') {
