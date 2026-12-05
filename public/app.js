@@ -729,18 +729,49 @@ function libraryItem(item,kind) {
     e('span',{class:'library-copy'},e('b',{},item.name || 'ファイル'),e('small',{},formatBytes(item.size)+' · '+formatDate(item.at))),e('span',{icon:'download'}));
 }
 function formatBytes(size=0) { return size<1024 ? size+' B' : size<1048576 ? Math.round(size/1024)+' KB' : (size/1048576).toFixed(1)+' MB'; }
+function librarySearch(room,kind,record) {
+  const scope=libraryKey(room,kind);
+  const field=e('input',{type:'search',maxlength:80,placeholder:'ファイル名で検索','aria-label':'ファイル名で検索',
+    value:record?.draft ?? record?.query ?? '','data-library-control':'query'});
+  const submit=e('button',{type:'submit',class:'button','data-library-control':'submit'},'検索');
+  const clear=record?.query ? iconButton('検索を解除','x',()=>{
+    field.value='';
+    field.focus();
+    void loadLibrary(room,kind,undefined,'');
+  },{class:'icon outlined'}) : null;
+  const form=e('form',{class:'library-search',role:'search','aria-label':'共有された添付を検索','data-library-scope':scope},field,submit,clear);
+  field.addEventListener('input',()=>{
+    const current=state.library.get(scope);
+    if (current) current.draft=field.value;
+  });
+  field.addEventListener('compositionstart',()=>{ field.dataset.libraryComposing=''; });
+  field.addEventListener('compositionend',()=>{
+    delete field.dataset.libraryComposing;
+    if (field.hasAttribute('data-library-deferred')) {
+      delete field.dataset.libraryDeferred;
+      requestAnimationFrame(()=>{ if (field.isConnected) renderDetails(); });
+    }
+  });
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if (field.hasAttribute('data-library-composing')) return;
+    void loadLibrary(room,kind,undefined,field.value.trim());
+  });
+  return form;
+}
 function detailsShared(room) {
   const kinds = [['links','リンク','link'],['images','画像','image'],['videos','動画','video'],['files','ファイル','file']];
   const record = state.library.get(libraryKey(room.id,state.mediaTab));
   const attachmentKind=state.mediaTab!=='links';
   let nodes;
   if (attachmentKind && !state.session?.attachmentsEnabled) nodes=[e('div',{class:'empty-panel'},e('span',{icon:'paperclip'}),e('b',{},'添付の接続準備中'),e('p',{},'メッセージとリンクは通常どおり利用できます。'))];
-  else if (record?.error) nodes=[e('div',{class:'empty-panel'},e('b',{},'共有履歴を読み込めませんでした'),button('もう一度試す',call(()=>loadLibrary(room.id,state.mediaTab)),{class:'button'}))];
+  else if (record?.error) nodes=[e('div',{class:'empty-panel'},e('b',{},'共有履歴を読み込めませんでした'),button('もう一度試す',call(()=>loadLibrary(room.id,state.mediaTab,record.failedBefore)),{class:'button'}))];
   else if (!record || (record.loading && !record.items.length)) nodes=[empty('共有履歴を読み込んでいます…')];
+  else if (record.query && !record.items.length) nodes=[empty('該当するファイルはありません。')];
   else if (!record.items.length) nodes=[empty(state.mediaTab==='links'?'共有されたリンクはまだありません。':'共有された項目はまだありません。')];
   else nodes=record.items.map(item=>libraryItem(item,state.mediaTab));
   const list = e('div',{class:'library-list','aria-live':'polite'},...nodes);
-  if (record?.next) list.append(button('さらに読み込む',call(() => loadLibrary(room.id,state.mediaTab,record.next)),{class:'button library-more'}));
+  if (record?.next && !record.error) list.append(button('さらに読み込む',call(() => loadLibrary(room.id,state.mediaTab,record.next)),{class:'button library-more',disabled:record.loading}));
   queueMicrotask(() => { if (!record && (!attachmentKind || state.session?.attachmentsEnabled)) void loadLibrary(room.id,state.mediaTab); });
   const select=id=>{
     state.mediaTab=id;
@@ -750,24 +781,37 @@ function detailsShared(room) {
   const tabs=e('div',{class:'media-tabs',role:'tablist','aria-label':'共有履歴'},...kinds.map(([id,label,svg]) =>
     button(label,() => select(id),{icon:svg,class:'media-tab'+(state.mediaTab===id?' active':''),role:'tab','data-tab':id,tabindex:state.mediaTab===id?'0':'-1','aria-selected':String(state.mediaTab===id)})));
   bindTabKeys(tabs,kinds.map(item=>item[0]),select);
-  return e('div',{class:'details-pane',role:'tabpanel'},tabs,list);
+  const search=attachmentKind && state.session?.attachmentsEnabled ? librarySearch(room.id,state.mediaTab,record) : null;
+  return e('div',{class:'details-pane',role:'tabpanel'},tabs,search,list);
 }
-async function loadLibrary(room,kind,before) {
+async function loadLibrary(room,kind,before,requestedQuery) {
   const key = libraryKey(room,kind);
-  const previous = state.library.get(key) || {items:[]};
-  if (previous.loading) return;
-  const pending={...previous,loading:true,error:null};
-  state.library.set(key,pending);
-  renderDetails();
-  try {
-    const path=kind==='links'?'/link-list?':'/library?kind='+kind+'&';
-    const data = await api('/api/rooms/'+room+path+(before?'before='+encodeURIComponent(before):''));
-    if (state.library.get(key)!==pending) return;
-    state.library.set(key,{items:before?[...previous.items,...data.items]:data.items,next:data.next,loading:false});
-  } catch (error) {
-    if (state.library.get(key)===pending) state.library.set(key,{...previous,loading:false,error:error.message});
+  const previous=state.library.get(key) || {items:[],query:''};
+  const query=requestedQuery ?? previous.query;
+  if (previous.loading && previous.query===query) return;
+  const pending={...previous,query,loading:true,error:null};
+  if (requestedQuery!==undefined) pending.draft=query;
+  if (query!==previous.query) {
+    pending.items=[];
+    pending.next=null;
   }
-  if (room===state.current && state.detailTab==='shared' && state.mediaTab===kind) renderDetails();
+  state.library.set(key,pending);
+  const visible=()=>room===state.current && state.detailTab==='shared' && state.mediaTab===kind;
+  if (visible()) renderDetails();
+  try {
+    const params=new URLSearchParams();
+    if (kind!=='links') params.set('kind',kind);
+    if (query) params.set('q',query);
+    if (before) params.set('before',before);
+    const resource=kind==='links'?'link-list':'library';
+    const data=await api('/api/rooms/'+room+'/'+resource+'?'+params);
+    if (state.library.get(key)!==pending) return;
+    state.library.set(key,{...pending,items:before?[...pending.items,...data.items]:data.items,next:data.next,loading:false});
+  } catch (error) {
+    if (state.library.get(key)!==pending) return;
+    state.library.set(key,{...pending,loading:false,error:error.message,failedBefore:before});
+  }
+  if (visible()) renderDetails();
 }
 function detailsNote(room) {
   const record = state.note.get(room.id);
@@ -884,14 +928,28 @@ async function loadArticles(room) {
 function renderDetails() {
   const room=currentRoom();
   if (!room || !state.detailsOpen) return;
-  const body=state.detailTab==='shared'?detailsShared(room):state.detailTab==='articles'?detailsArticles(room):state.detailTab==='note'?detailsNote(room):state.detailTab==='tasks'?detailsTasks(room):detailsAbout(room);
   const details=$('details');
   const active=document.activeElement;
   const tab=details.contains(active) && active.getAttribute('role')==='tab' ? active.dataset.tab : '';
   const media=!!tab && active.classList.contains('media-tab');
+  const searchScope=details.contains(active) && active.closest('[data-library-scope]');
+  const searchControl=searchScope && active.dataset.libraryControl;
+  if (searchControl==='query' && active.hasAttribute('data-library-composing') &&
+      state.detailTab==='shared' && searchScope.dataset.libraryScope===libraryKey(room.id,state.mediaTab)) {
+    active.dataset.libraryDeferred='';
+    return;
+  }
+  const selection=searchControl==='query' ? [active.selectionStart,active.selectionEnd] : null;
+  const body=state.detailTab==='shared'?detailsShared(room):state.detailTab==='articles'?detailsArticles(room):state.detailTab==='note'?detailsNote(room):state.detailTab==='tasks'?detailsTasks(room):detailsAbout(room);
   details.replaceChildren(e('div',{class:'details-title'},e('h2',{},room.kind==='dm'?'会話の詳細':'ルームの情報'),iconButton('サイドパネルを閉じる','x',closeDetails,{class:'icon detail-close'})),detailTabs(),body);
   if (tab) [...details.querySelectorAll(media?'.media-tab':'.detail-tab')]
     .find(item=>item.dataset.tab===tab)?.focus({preventScroll:true});
+  const nextSearch=details.querySelector('[data-library-scope]');
+  if (searchControl && nextSearch?.dataset.libraryScope===searchScope.dataset.libraryScope) {
+    const replacement=nextSearch.querySelector('[data-library-control="'+searchControl+'"]');
+    replacement?.focus({preventScroll:true});
+    if (replacement && selection) replacement.setSelectionRange(...selection);
+  }
 }
 
 function showMessageList(title, rows) {

@@ -187,3 +187,74 @@ test('文書添付は参加者だけがメッセージ・ライブラリから�
   assert.equal(library.result.items[0].name,expectedName);
   assert.equal(library.result.items[0].type,officeTypes.docx);
 });
+
+test('添付ライブラリは会話全体のファイル名を種類別に検索する',async t => {
+  const {url,stop}=await fixture();
+  t.after(stop);
+  const login=async id => {
+    const request=browser(url);
+    assert.equal((await request('/api/demo','POST',{id})).status,200);
+    return request;
+  };
+  const [sender,receiver,outsider]=await Promise.all(['aki','nao','mina'].map(login));
+  const room=(await sender('/api/dm','POST',{peer:'nao'})).result.room;
+  const base='/api/rooms/'+room;
+  const upload=async (name,type,body) => {
+    const response=await sender(base+'/uploads','POST',body,{'Content-Type':type,'X-File-Name':encodeURIComponent(name)});
+    assert.equal(response.status,201);
+    return response.result.id;
+  };
+  const post=async attachments => {
+    const response=await sender(base+'/messages','POST',{body:'検索用の添付',attachments});
+    assert.equal(response.status,201);
+    return response.result.id;
+  };
+
+  const target=await upload('過去のガイド設計%_ALPHA.txt','text/plain','過去の資料');
+  const targetMessage=await post([target]);
+  const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(16)]);
+  await post([await upload('設計%_ALPHA.png','image/png',png)]);
+  const pending=[];
+  for(let index=0;index<31;index++) {
+    pending.push(await upload('later-'+String(index).padStart(2,'0')+'.txt','text/plain','新しい資料 '+index));
+    if(pending.length===3) await post(pending.splice(0));
+  }
+  if(pending.length) await post(pending);
+
+  const first=await receiver(base+'/library?kind=files');
+  assert.equal(first.status,200);
+  assert.equal(first.result.items.length,30);
+  assert.ok(first.result.next);
+  assert.equal(first.result.items.some(item=>item.id===target),false);
+  const second=await receiver(base+'/library?kind=files&before='+first.result.next);
+  assert.equal(second.status,200);
+  assert.equal(second.result.items.some(item=>item.id===target),true);
+
+  const searched=await receiver(base+'/library?kind=files&q='+encodeURIComponent('  設計%_alpha  '));
+  assert.equal(searched.status,200);
+  assert.deepEqual(searched.result.items.map(item=>item.id),[target]);
+  assert.equal(searched.result.next,null);
+  const literal=await receiver(base+'/library?kind=files&q='+encodeURIComponent('%_'));
+  assert.deepEqual(literal.result.items.map(item=>item.id),[target]);
+  const normalized=await receiver(base+'/library?kind=files&q='+encodeURIComponent('カ\u3099イト\u3099設計'));
+  assert.deepEqual(normalized.result.items.map(item=>item.id),[target]);
+  assert.deepEqual((await receiver(base+'/library?kind=files&q='+encodeURIComponent("' OR 1=1 --"))).result.items,[]);
+  const images=await receiver(base+'/library?kind=images&q='+encodeURIComponent('設計%_alpha'));
+  assert.equal(images.result.items.length,1);
+  assert.equal(images.result.items[0].name,'設計%_ALPHA.png');
+  assert.deepEqual((await receiver(base+'/library?kind=videos&q=alpha')).result.items,[]);
+  assert.equal((await outsider(base+'/library?kind=files&q=alpha')).status,404);
+  assert.equal((await receiver(base+'/library?kind=files&q='+encodeURIComponent('あ'.repeat(81)))).status,400);
+
+  const other=(await sender('/api/dm','POST',{peer:'mina'})).result.room;
+  const otherBase='/api/rooms/'+other;
+  const otherUpload=await sender(otherBase+'/uploads','POST','別会話の資料',{
+    'Content-Type':'text/plain','X-File-Name':encodeURIComponent('別会話_ALPHAX.txt')
+  });
+  assert.equal(otherUpload.status,201);
+  assert.equal((await sender(otherBase+'/messages','POST',{body:'別会話',attachments:[otherUpload.result.id]})).status,201);
+  assert.deepEqual((await receiver(base+'/library?kind=files&q=alphax')).result.items,[]);
+
+  assert.equal((await sender('/api/messages/'+targetMessage+'/delete','POST')).status,200);
+  assert.deepEqual((await receiver(base+'/library?kind=files&q=alpha')).result.items,[]);
+});

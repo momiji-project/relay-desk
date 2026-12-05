@@ -86,6 +86,90 @@ try{
   assert.equal(await (await member.request.get(local.url+await document.getAttribute('href'))).text(),'Business attachment test');
   assert.equal(await manager.locator('.business-upload-chip').count(),0);
   console.log('Business attachments UI: member image, scoped preview, failed draft retention and attachment-only operator document passed.');
+
+  await member.setViewportSize({width:390,height:844});
+  const details=member.locator('#details');
+  if (!await details.isVisible()) await member.locator('.detail-trigger').click();
+  await details.getByRole('tab',{name:'共有',exact:true}).click();
+  await details.getByRole('tab',{name:'ファイル',exact:true}).click();
+  const history=details.locator('.library-list');
+  const search=details.getByRole('searchbox',{name:'ファイル名で検索',exact:true});
+  const searchDocument=history.getByRole('link',{name:/運営資料\.txt/});
+  await searchDocument.waitFor();
+  await search.fill('不存在%');
+  await search.press('Enter');
+  await history.getByText('該当するファイルはありません。',{exact:true}).waitFor();
+  assert.equal(await search.evaluate(field=>document.activeElement===field),true);
+  await search.fill('運営資料.TXT');
+  await member.route(routeUrl=>routeUrl.pathname.endsWith('/library') && routeUrl.searchParams.get('q')==='運営資料.TXT',
+    route=>route.fulfill({status:503,json:{error:'Test failure'}}),{times:1});
+  await button(details,'検索').click();
+  await history.getByText('共有履歴を読み込めませんでした',{exact:true}).waitFor();
+  assert.equal(await search.inputValue(),'運営資料.TXT');
+  await button(history,'もう一度試す').click();
+  await searchDocument.waitFor();
+  const staleStarted=Promise.withResolvers();
+  const releaseStale=Promise.withResolvers();
+  const staleQuery=routeUrl=>routeUrl.pathname.endsWith('/library') && routeUrl.searchParams.get('q')==='古い検索';
+  await member.route(staleQuery,async route=>{
+    staleStarted.resolve();
+    await releaseStale.promise;
+    await route.continue();
+  },{times:1});
+  await search.fill('古い検索');
+  await search.press('Enter');
+  await staleStarted.promise;
+  try {
+    await search.fill('運営資料.TXT');
+    await search.press('Enter');
+    await searchDocument.waitFor();
+  } finally {
+    const response=member.waitForResponse(item=>staleQuery(new URL(item.url())));
+    releaseStale.resolve();
+    await (await response).finished();
+  }
+  assert.equal(await history.getByText('該当するファイルはありません。',{exact:true}).count(),0);
+  assert.equal(await searchDocument.isVisible(),true);
+
+  const imeStarted=Promise.withResolvers();
+  const releaseIme=Promise.withResolvers();
+  const imeQuery=routeUrl=>routeUrl.pathname.endsWith('/library') && routeUrl.searchParams.get('q')==='変換前';
+  await member.route(imeQuery,async route=>{
+    imeStarted.resolve();
+    await releaseIme.promise;
+    await route.continue();
+  },{times:1});
+  await search.fill('変換前');
+  await search.press('Enter');
+  await imeStarted.promise;
+  try {
+    await search.dispatchEvent('compositionstart');
+    await search.fill('変換中の入力');
+    const response=member.waitForResponse(item=>imeQuery(new URL(item.url())));
+    releaseIme.resolve();
+    await (await response).finished();
+    await member.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await search.getAttribute('data-library-composing'),'');
+  } finally {
+    releaseIme.resolve();
+  }
+  await search.dispatchEvent('compositionend');
+  await history.getByText('該当するファイルはありません。',{exact:true}).waitFor();
+  assert.equal(await search.inputValue(),'変換中の入力');
+  await search.fill('運営資料.TXT');
+  await search.press('Enter');
+  await searchDocument.waitFor();
+  await details.getByRole('tab',{name:'画像',exact:true}).click();
+  await history.getByRole('link',{name:/利用者画像\.png/}).waitFor();
+  assert.equal(await search.inputValue(),'');
+  await details.getByRole('tab',{name:'ファイル',exact:true}).click();
+  assert.equal(await search.inputValue(),'運営資料.TXT');
+  await button(details,'検索を解除').click();
+  await searchDocument.waitFor();
+  assert.equal(await search.inputValue(),'');
+  assert.equal(await search.evaluate(field=>document.activeElement===field),true);
+  assert.equal(await details.evaluate(panel=>panel.scrollWidth<=panel.clientWidth),true);
+  console.log('Attachment library UI: filename search, kind-specific state, IME, stale responses, retry and clear at mobile width passed.');
   await context.close();
 }finally{
   await browser.close();

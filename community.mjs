@@ -268,6 +268,8 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
   function library(room,url,requireThat) {
     const kind = url.searchParams.get('kind');
     const before = url.searchParams.get('before');
+    const query = url.searchParams.has('q') ?
+      cleanText(url.searchParams.get('q'),80,requireThat,true).normalize('NFC') : '';
     requireThat(before===null || (/^\d{1,15}$/.test(before) && Number(before)>0),400,'一覧を開き直してください。');
     const edge = before ? Number(before) : Number.MAX_SAFE_INTEGER;
     let items;
@@ -276,12 +278,13 @@ export function createCommunity(store, {media, demo = false, baseUrl, articleHos
         JOIN messages m ON m.id=l.mid AND m.deleted IS NULL WHERE l.room=? AND l.id<? ORDER BY l.id DESC LIMIT 31`,room,edge);
     } else {
       requireThat(['images','videos','files'].includes(kind),400,'一覧の種類を確認してください。');
-      const type = kind==='images' ? 'a.type LIKE ?' : kind==='videos' ? 'a.type LIKE ?' : 'a.type NOT LIKE ? AND a.type NOT LIKE ?';
-      const patterns = kind==='images' ? ['image/%'] : kind==='videos' ? ['video/%'] : ['image/%','video/%'];
       items = store.all(`SELECT a.rowid AS cursor,a.id,a.name,a.type,a.size,a.mid,m.at FROM community_attachments a
         JOIN messages m ON m.id=a.mid AND m.deleted IS NULL WHERE a.room=? AND a.rowid<?
-        AND a.ready=1 AND a.purge_after IS NULL AND (${type})
-        ORDER BY a.rowid DESC LIMIT 31`,room,edge,...patterns);
+        AND a.ready=1 AND a.purge_after IS NULL
+        AND ((?='images' AND a.type LIKE 'image/%') OR (?='videos' AND a.type LIKE 'video/%')
+          OR (?='files' AND a.type NOT LIKE 'image/%' AND a.type NOT LIKE 'video/%'))
+        AND (?='' OR instr(lower(a.name),lower(?))>0)
+        ORDER BY a.rowid DESC LIMIT 31`,room,edge,kind,kind,kind,query,query);
     }
     const page = items.slice(0,30);
     return {items:page.map(({cursor,...item})=>item),next:items.length>30 ? page.at(-1).cursor : null};
