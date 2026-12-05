@@ -1,0 +1,9 @@
+{
+  "name": "relay-desk",
+  "pages_build_output_dir": "../.pages-build",
+  "compatibility_date": "2026-12-01",
+  "vars": {"BASE_URL":"https://relay-desk-6zn.pages.dev"},
+  "durable_objects": {
+    "bindings": [{"name":"RELAY_WORKSPACE","class_name":"RelayWorkspace","script_name":"relay-desk-workspace"}]
+  }
+}
